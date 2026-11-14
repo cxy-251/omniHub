@@ -3,14 +3,18 @@ import { lazyPage, PageBoundary, PageLoading } from './PageBoundary';
 
 const RubiksLab = lazyPage(() => import('./weblab/RubiksLab'));
 const FluidLab = lazyPage(() => import('./weblab/FluidLab'));
-const FourierPendulumLab = lazyPage(() => import('./weblab/FourierPendulumLab'));
+const GpuLifeLab = lazyPage(() => import('./weblab/GpuLifeLab'));
+const MathLabWorkspace = lazyPage(() => import('./weblab/LabsWorkspace').then((m) => ({ default: m.MathLabWorkspace })));
+const PhysicsLabWorkspace = lazyPage(() => import('./weblab/LabsWorkspace').then((m) => ({ default: m.PhysicsLabWorkspace })));
 const SlideDeckLab = lazyPage(() => import('./weblab/SlideDeckLab'));
 const Web3DStudioLab = lazyPage(() => import('./weblab/Web3DStudioLab'));
 
 const ALL_SUBTABS = [
   ['rubiks', '3D 魔方'],
   ['fluid', 'WebGL 流体'],
-  ['fourier', '傅里叶与双摆'],
+  ['life', 'GPU 生命实验室'],
+  ['math', '数学实验室'],
+  ['physics', '物理实验室'],
   ['slides', '网页幻灯片'],
   ['studio', 'Web3D 展廊'],
 ] as const;
@@ -18,7 +22,14 @@ const ALL_SUBTABS = [
 type SubTabId = typeof ALL_SUBTABS[number][0];
 
 export default function WebLabPage({ sections }: { sections: string[] }) {
-  const visibleTabs = ALL_SUBTABS.filter(([id]) => sections.includes(`weblab/${id}`));
+  const hasNewLabPerms = sections.includes('weblab/life');
+  const visibleTabs = ALL_SUBTABS.filter(([id]) => {
+    if (sections.includes(`weblab/${id}`)) return true;
+    if (!hasNewLabPerms && id === 'life' && sections.includes('weblab/studio')) {
+      return true;
+    }
+    return false;
+  });
 
   const fromHash = (): SubTabId | undefined => {
     const sub = window.location.hash.split('/')[1];
@@ -58,7 +69,9 @@ export default function WebLabPage({ sections }: { sections: string[] }) {
         <Suspense fallback={<PageLoading />}>
           {current === 'rubiks' ? <RubiksLab /> : null}
           {current === 'fluid' ? <FluidLab /> : null}
-          {current === 'fourier' ? <FourierPendulumLab /> : null}
+          {current === 'life' ? <GpuLifeLab /> : null}
+          {current === 'math' ? <MathLabWorkspace /> : null}
+          {current === 'physics' ? <PhysicsLabWorkspace /> : null}
           {current === 'slides' ? <SlideDeckLab /> : null}
           {current === 'studio' ? <Web3DStudioLab /> : null}
         </Suspense>

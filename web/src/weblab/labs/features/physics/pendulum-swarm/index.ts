@@ -1,0 +1,1 @@
+export { pendulumSwarmDefinition } from './PendulumSwarmModule';

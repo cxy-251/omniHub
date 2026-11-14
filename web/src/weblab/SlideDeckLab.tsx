@@ -257,7 +257,7 @@ export default function SlideDeckLab() {
       {/* 幻灯片主舞台 */}
       <div
         ref={stageRef}
-        className="relative flex min-h-[500px] flex-col justify-between overflow-hidden rounded-xl border border-line select-none"
+        className="relative flex min-h-[540px] flex-col justify-between overflow-hidden rounded-xl border border-line select-none sm:min-h-[clamp(620px,76vh,860px)]"
         style={{ background: activeTheme.bg }}
       >
         <canvas ref={bgCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />

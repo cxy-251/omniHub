@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -15,12 +16,18 @@ var FS embed.FS
 
 // Handler serves the built React UI and the offline runtimes from the same executable.
 func Handler() http.Handler {
-	dist, err := fs.Sub(FS, "dist")
+	rootFS := fs.FS(FS)
+	if info, err := os.Stat("web/dist/index.html"); err == nil && !info.IsDir() {
+		if vinfo, verr := os.Stat("web/vendor"); verr == nil && vinfo.IsDir() {
+			rootFS = os.DirFS("web")
+		}
+	}
+	dist, err := fs.Sub(rootFS, "dist")
 	if err != nil {
 		panic("embedded web distribution missing: " + err.Error())
 	}
 	app := http.FileServer(http.FS(dist))
-	assets := http.FileServer(http.FS(FS))
+	assets := http.FileServer(http.FS(rootFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		// The entry point must revalidate after an embedded UI update, otherwise

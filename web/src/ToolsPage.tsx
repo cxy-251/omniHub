@@ -49,7 +49,7 @@ export default function ToolsPage({ sections, isAdmin = false }: { sections: str
     <div className="flex flex-wrap gap-1.5">
       {available.map(([id, label]) => <button key={id} className={chip(current === id)} onClick={() => setTab(id)}>{label}</button>)}
     </div>
-    <div className={current === 'pdf' ? 'max-w-6xl' : 'max-w-4xl'}>
+    <div className={current === 'color' ? 'w-full' : current === 'pdf' ? 'max-w-6xl' : 'max-w-4xl'}>
       {current === 'clipboard' ? <Clipboard /> : null}
       {current === 'shared' ? <SharedFiles isAdmin={isAdmin} /> : null}
       {current === 'pdf' ? <PageBoundary name="PDF 工作台"><Suspense fallback={<PageLoading />}><PdfTools /></Suspense></PageBoundary> : null}

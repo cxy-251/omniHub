@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChromaLabView } from './color/ChromaLabView';
 import './color/colorAtlas.css';
 import { GradientAtlasView } from './color/GradientAtlasView';
@@ -59,7 +60,7 @@ export default function ColorTools() {
     return () => window.removeEventListener('keydown', onKey);
   }, [fullscreen]);
 
-  return (
+  const content = (
     <div className={fullscreen ? 'omnihub-color-suite omnihub-color-suite--fullscreen' : 'omnihub-color-suite'}>
       <header className="color-suite-header">
         <div className="color-suite-tabs" role="tablist" aria-label="Color workbench modes">
@@ -94,4 +95,6 @@ export default function ColorTools() {
       {tab === 'chroma' ? <ChromaLabView onCopy={copyToClipboard} /> : null}
     </div>
   );
+
+  return fullscreen && typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

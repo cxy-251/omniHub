@@ -328,7 +328,7 @@ export default function Web3DStudioLab() {
           display: 'grid',
           gridTemplateColumns: 'minmax(0, 1fr) 330px',
           gap: 14,
-          minHeight: isFullscreen ? '100vh' : 580,
+          minHeight: isFullscreen ? '100vh' : 'clamp(620px, 76vh, 860px)',
           background: isFullscreen ? '#02040a' : 'transparent',
           padding: isFullscreen ? 14 : 0,
         }}
@@ -341,7 +341,7 @@ export default function Web3DStudioLab() {
             overflow: 'hidden',
             display: 'flex',
             flexDirection: 'column',
-            minHeight: 560,
+            minHeight: 'clamp(600px, 74vh, 840px)',
             padding: 0,
             background: '#03050c',
             border: '1px solid rgba(56, 189, 248, 0.22)',
@@ -416,7 +416,7 @@ export default function Web3DStudioLab() {
               flex: 1,
               width: '100%',
               height: '100%',
-              minHeight: 560,
+              minHeight: 'clamp(600px, 74vh, 840px)',
               cursor: 'grab',
             }}
           />
@@ -458,7 +458,7 @@ export default function Web3DStudioLab() {
             display: 'flex',
             flexDirection: 'column',
             gap: 14,
-            maxHeight: isFullscreen ? 'calc(100vh - 28px)' : 640,
+            maxHeight: isFullscreen ? 'calc(100vh - 28px)' : 'clamp(620px, 76vh, 860px)',
             overflowY: 'auto',
           }}
         >

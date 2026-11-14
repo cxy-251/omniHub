@@ -23,6 +23,73 @@ import {
   mountSdfFerrofluidScene,
   mountThinFilmOpticsScene,
 } from './web3dEnginesD';
+import {
+  createParastichySphereRig,
+  GOLDEN_ANGLE_DEGREES,
+  PARASTICHY_PALETTES,
+  normalizeLayerMode,
+  normalizePairKey,
+  normalizePaletteKey,
+} from './fibonacciSphereEngine';
+import {
+  DEFAULT_MORPH_PARTICLE_COUNT,
+  MORPH_SHAPE_META,
+  createParticleMorphRig,
+} from './particleMorphEngine';
+import {
+  mountCyberCityScannerScene,
+  mountFluidNeonShaderScene,
+  mountGoldParticleSphereScene,
+  mountLiquidMetalScene,
+  mountParametricJellyfishScene,
+  mountQuantumNetworkScene,
+  mountRailsInSpaceScene,
+  mountResonancePendulumScene,
+  mountSdfLiquidMetaballsScene,
+} from './web3dEnginesF';
+import {
+  mountAudioMetaballsScene,
+  mountColorSortingParticlesScene,
+  mountCosmicNebulaScene,
+  mountFluidCursorFieldScene,
+  mountRelativisticBlackHoleScene,
+  mountTextMorphingScene,
+  mountUltimateConvergenceScene,
+} from './web3dEnginesG';
+import {
+  mountDoublePendulumWaveScene,
+  mountElasticChamberScene,
+  mountGeometricBreathingScene,
+  mountPhysicsInstanceLabScene,
+  mountPhysicsSandboxScene,
+  mountRecursiveJugglerScene,
+  mountWaterWaveFloatsScene,
+} from './web3dEnginesH';
+import {
+  mountAirSurfaceMouseScene,
+  mountAsciiMotionCardsScene,
+  mountCinematicSequenceScene,
+  mountCodeMeltdownScene,
+  mountMetaballLiquidUIScene,
+  mountTrajectoryDataCinemaScene,
+} from './web3dEnginesI';
+import {
+  mountAsciiMaskPainterScene,
+  mountCollectiveTrajectoriesScene,
+  mountContourGeometryScene,
+  mountEveryCurveCircleScene,
+  mountFourierEpicycleScene,
+  mountPhyllotaxisGrowthScene,
+} from './web3dEnginesJ';
+import {
+  mountAsciiShapeRendererScene,
+  mountAudioFerrofluidScene,
+  mountDoubleSlitWavefrontScene,
+  mountParticleMorphFieldScene,
+  mountStrangeAttractorScene,
+  mountSumOfSquaresProofScene,
+  mountVolumetricAuroraScene,
+} from './web3dEnginesK';
 
 // ============================================================================
 // SCENE 036 + 053: Cosmic Web Dark-Matter Filaments & Strange Attractors (RK4)
@@ -277,179 +344,82 @@ export function mountCosmicAttractorScene(ctx: SceneRunContext): ActiveSceneHand
 }
 
 // ============================================================================
-// SCENE 059 + 011: Golden-Angle Parastichy Sphere & 4-State Particle Morphing
+// SCENE 059 + 011: 4-State GPU Particle Morphing & Golden-Angle Parastichy Sphere
 // ============================================================================
 export function mountFibonacciMorphScene(ctx: SceneRunContext): ActiveSceneHandle {
   const { renderer, scene, camera, disposeStage } = createThreeStage(ctx.container, 45);
-  scene.background = new THREE.Color('#03050b');
+  scene.background = new THREE.Color('#02030b');
   const orbit = attachOrbitCamera(renderer.domElement, camera, {
-    yaw: 0.4,
-    pitch: 0.22,
-    distance: 8.8,
-    minDistance: 4.0,
-    maxDistance: 18.0,
+    yaw: 0.25,
+    pitch: 0.14,
+    distance: 8.6,
+    minDistance: 4.2,
+    maxDistance: 16.0,
   });
+
+  const ambient = new THREE.AmbientLight('#ffffff', 0.42);
+  const dirLight = new THREE.DirectionalLight('#ffffff', 1.35);
+  dirLight.position.set(-5, 7, 8);
+  scene.add(ambient, dirLight);
 
   const root = new THREE.Group();
   scene.add(root);
 
-  let builtKey = '';
-  let morphTargetState = 0;
-  let morphProgress = 0;
+  let parastichyRig: ReturnType<typeof createParastichySphereRig> | null = null;
+  let morphRig: ReturnType<typeof createParticleMorphRig> | null = null;
+  let builtSubMode = '';
 
-  const onCanvasClick = () => {
-    morphTargetState = (morphTargetState + 1) % 4;
-  };
-  renderer.domElement.addEventListener('click', onCanvasClick);
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+  let lastClickAt = 0;
 
-  const clearRoot = () => {
-    while (root.children.length > 0) {
-      const child = root.children[0] as THREE.Mesh;
-      root.remove(child);
-      child.geometry?.dispose();
-      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-      else child.material?.dispose();
-    }
+  const onPointerDown = (e: PointerEvent) => {
+    pointerDownX = e.clientX;
+    pointerDownY = e.clientY;
   };
 
-  let morphPoints: THREE.Points | null = null;
-  let morphBank: Float32Array[] = [];
+  const onPointerUp = (e: PointerEvent) => {
+    if (e.button !== 0 || builtSubMode !== 'morph' || !morphRig) return;
+    const dx = e.clientX - pointerDownX;
+    const dy = e.clientY - pointerDownY;
+    if (dx * dx + dy * dy > 64) return;
+    const now = performance.now();
+    if (now - lastClickAt < 160) return;
+    lastClickAt = now;
+    morphRig.triggerNextShape();
+  };
 
-  const buildScene = (subMode: string, pairStr: string, sampleCount: number, lineOpacity: number, pointSize: number) => {
-    clearRoot();
-    morphPoints = null;
-    morphBank = [];
+  renderer.domElement.addEventListener('pointerdown', onPointerDown);
+  renderer.domElement.addEventListener('pointerup', onPointerUp);
 
-    const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5)); // ~2.3999632297 rad (137.50776 deg)
+  const clearMorph = () => {
+    if (!morphRig) return;
+    root.remove(morphRig.points);
+    morphRig.dispose();
+    morphRig = null;
+  };
+
+  const clearParastichy = () => {
+    if (!parastichyRig) return;
+    root.remove(parastichyRig.group);
+    parastichyRig.dispose();
+    parastichyRig = null;
+  };
+
+  const ensureMode = (subMode: string, initialParticles: number) => {
+    if (subMode === builtSubMode) return;
+    builtSubMode = subMode;
+    clearMorph();
+    clearParastichy();
 
     if (subMode === 'parastichy') {
-      const N = Math.max(200, Math.min(2400, Math.round(sampleCount)));
-      const [sA, sB] = pairStr.split('/').map((v) => parseInt(v, 10) || 21);
-      const R = 3.2;
-
-      const pts: THREE.Vector3[] = [];
-      const posArr = new Float32Array(N * 3);
-      const colArr = new Float32Array(N * 3);
-      const cTop = new THREE.Color('#38bdf8');
-      const cBot = new THREE.Color('#f472b6');
-
-      for (let i = 0; i < N; i++) {
-        const y = 1 - (i / (N - 1)) * 2;
-        const r = Math.sqrt(Math.max(0, 1 - y * y));
-        const theta = i * GOLDEN_ANGLE;
-        const vx = Math.cos(theta) * r * R;
-        const vy = y * R;
-        const vz = Math.sin(theta) * r * R;
-        pts.push(new THREE.Vector3(vx, vy, vz));
-        posArr[i * 3] = vx;
-        posArr[i * 3 + 1] = vy;
-        posArr[i * 3 + 2] = vz;
-
-        const c = cTop.clone().lerp(cBot, i / (N - 1));
-        colArr[i * 3] = c.r;
-        colArr[i * 3 + 1] = c.g;
-        colArr[i * 3 + 2] = c.b;
-      }
-
-      const ptGeo = new THREE.BufferGeometry();
-      ptGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-      ptGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
-      const ptMat = new THREE.PointsMaterial({
-        size: pointSize * 0.032,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-      });
-      root.add(new THREE.Points(ptGeo, ptMat));
-
-      // Parastichy family A (step sA) & family B (step sB)
-      const buildSpiralFamily = (step: number, colorHex: string) => {
-        const segs: number[] = [];
-        for (let i = 0; i + step < N; i++) {
-          const p0 = pts[i];
-          const p1 = pts[i + step];
-          segs.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
-        }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
-        const mat = new THREE.LineBasicMaterial({
-          color: colorHex,
-          transparent: true,
-          opacity: lineOpacity,
-          blending: THREE.AdditiveBlending,
-        });
-        root.add(new THREE.LineSegments(geo, mat));
-      };
-
-      buildSpiralFamily(sA, '#22d3ee');
-      buildSpiralFamily(sB, '#f59e0b');
-    } else {
-      // 16,000-particle 4-state topological morphing field
-      const M = 16000;
-      const stateSphere = new Float32Array(M * 3);
-      const stateTorus = new Float32Array(M * 3);
-      const stateGalaxy = new Float32Array(M * 3);
-      const stateWave = new Float32Array(M * 3);
-      const colors = new Float32Array(M * 3);
-
-      for (let i = 0; i < M; i++) {
-        const u = i / M;
-        const y = 1 - u * 2;
-        const r = Math.sqrt(Math.max(0, 1 - y * y));
-        const th = i * GOLDEN_ANGLE;
-
-        // 0: Fibonacci Sphere
-        stateSphere[i * 3] = Math.cos(th) * r * 3.2;
-        stateSphere[i * 3 + 1] = y * 3.2;
-        stateSphere[i * 3 + 2] = Math.sin(th) * r * 3.2;
-
-        // 1: knotted Torus
-        const tu = u * Math.PI * 2 * 13;
-        const tv = (i % 128) / 128 * Math.PI * 2;
-        const Rmaj = 2.55;
-        const Rmin = 0.95;
-        stateTorus[i * 3] = (Rmaj + Rmin * Math.cos(tv)) * Math.cos(tu);
-        stateTorus[i * 3 + 1] = Rmin * Math.sin(tv);
-        stateTorus[i * 3 + 2] = (Rmaj + Rmin * Math.cos(tv)) * Math.sin(tu);
-
-        // 2: Spiral Galaxy
-        const arm = i % 3;
-        const rad = Math.pow(u, 0.65) * 4.2;
-        const ang = rad * 2.4 + (arm * Math.PI * 2) / 3 + ((i % 17) - 8) * 0.04;
-        stateGalaxy[i * 3] = Math.cos(ang) * rad;
-        stateGalaxy[i * 3 + 1] = Math.sin(rad * 3.0 - i * 0.1) * 0.25 * (1 - u * 0.7);
-        stateGalaxy[i * 3 + 2] = Math.sin(ang) * rad;
-
-        // 3: Interference Wave Lattice
-        const gx = ((i % 128) / 127 - 0.5) * 7.2;
-        const gz = (Math.floor(i / 128) / 125 - 0.5) * 7.2;
-        const gy = Math.sin(gx * 1.6) * Math.cos(gz * 1.6) * 1.1;
-        stateWave[i * 3] = gx;
-        stateWave[i * 3 + 1] = gy;
-        stateWave[i * 3 + 2] = gz;
-
-        const c = new THREE.Color().setHSL(0.54 + u * 0.32, 0.88, 0.62);
-        colors[i * 3] = c.r;
-        colors[i * 3 + 1] = c.g;
-        colors[i * 3 + 2] = c.b;
-      }
-
-      morphBank = [stateSphere, stateTorus, stateGalaxy, stateWave];
-      const livePos = new Float32Array(stateSphere);
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(livePos, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      const mat = new THREE.PointsMaterial({
-        size: pointSize * 0.025,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-      });
-      morphPoints = new THREE.Points(geo, mat);
-      root.add(morphPoints);
+      parastichyRig = createParastichySphereRig();
+      root.add(parastichyRig.group);
+      return;
     }
+
+    morphRig = createParticleMorphRig(initialParticles);
+    root.add(morphRig.points);
   };
 
   let raf = 0;
@@ -463,45 +433,65 @@ export function mountFibonacciMorphScene(ctx: SceneRunContext): ActiveSceneHandl
 
     const p = ctx.getParams();
     const subMode = String(p.subMode ?? 'parastichy');
-    const fibonacciPair = String(p.fibonacciPair ?? '21/34');
-    const sampleCount = Number(p.sampleCount ?? 1200);
-    const lineOpacity = Number(p.lineOpacity ?? 0.34);
-    const flowSpeed = Number(p.flowSpeed ?? 0.38);
-    const pointSize = Number(p.pointSize ?? 3.8);
+    const pairKey = normalizePairKey(String(p.fibonacciPair ?? '13 / 21'));
+    const paletteKey = normalizePaletteKey(String(p.palette ?? 'Aurora'));
+    const layerMode = normalizeLayerMode(String(p.layerMode ?? 'both'));
+    const sampleCount = Number(p.sampleCount ?? 987);
+    const radius = Number(p.radius ?? 3.0);
+    const lineOpacity = Number(p.lineOpacity ?? 0.28);
+    const flowSpeed = Number(p.flowSpeed ?? 0.28);
+    const rotationSpeed = Number(p.rotationSpeed ?? 0.08);
+    const pointSize = Number(p.pointSize ?? 4.2);
 
-    const key = `${subMode}:${fibonacciPair}:${sampleCount}:${lineOpacity.toFixed(2)}:${pointSize.toFixed(1)}`;
-    if (key !== builtKey) {
-      builtKey = key;
-      buildScene(subMode, fibonacciPair, sampleCount, lineOpacity, pointSize);
-    }
+    const particleCount = Number(p.particleCount ?? DEFAULT_MORPH_PARTICLE_COUNT);
+    const particleSize = Number(p.particleSize ?? 1.28);
+    const morphSpeed = Number(p.morphSpeed ?? 1.05);
+    const turbulenceStrength = Number(p.turbulenceStrength ?? 0.42);
+    const autoCycle = String(p.autoCycle ?? 'off') === 'on' || p.autoCycle === true;
 
-    orbit.step(dt, flowSpeed * 0.45);
+    ensureMode(subMode, particleCount);
+    scene.background = new THREE.Color(subMode === 'parastichy' ? PARASTICHY_PALETTES[paletteKey].bg : '#02030b');
 
-    if (morphPoints && morphBank.length === 4) {
-      morphProgress += (morphTargetState - morphProgress) * Math.min(1, dt * 3.5);
-      const idxA = Math.floor(((morphProgress % 4) + 4) % 4);
-      const idxB = (idxA + 1) % 4;
-      const frac = morphProgress - Math.floor(morphProgress);
-      const posAttr = morphPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const bankA = morphBank[idxA];
-      const bankB = morphBank[idxB];
-      for (let i = 0; i < arr.length; i++) {
-        arr[i] = bankA[i] + (bankB[i] - bankA[i]) * frac;
-      }
-      posAttr.needsUpdate = true;
+    if (parastichyRig) {
+      parastichyRig.update(dt, {
+        fibonacciPair: pairKey,
+        sampleCount,
+        radius,
+        pointSize,
+        lineOpacity,
+        flowSpeed,
+        rotationSpeed,
+        palette: paletteKey,
+        layerMode,
+      });
+      orbit.step(dt, 0);
+    } else if (morphRig) {
+      morphRig.update(dt, renderer.getPixelRatio(), {
+        particleCount,
+        particleSize,
+        morphSpeed,
+        turbulenceStrength,
+        autoCycle,
+        rotationSpeed: rotationSpeed * 12.5,
+      });
+      orbit.step(dt, 0);
     }
 
     renderer.render(scene, camera);
 
     if (now - hudTick > 300) {
       hudTick = now;
-      const stateNames = ['球面叶序 (Sphere)', '环面纽结 (Torus)', '三臂旋涡星系 (Galaxy)', '驻波晶格 (Wave)'];
-      ctx.onHudUpdate(
-        subMode === 'parastichy'
-          ? `黄金分割角 137.508° · 螺旋族 ${fibonacciPair} · 采样点 ${sampleCount}`
-          : `四态粒子拓扑场 · 当前形态: ${stateNames[morphTargetState]} (点击画布切换下一形态)`,
-      );
+      if (subMode === 'parastichy') {
+        ctx.onHudUpdate(
+          `黄金分割角 ${GOLDEN_ANGLE_DEGREES.toFixed(3)}° · 螺旋族 ${pairKey} · 采样 ${sampleCount} · ${paletteKey}`,
+        );
+      } else if (morphRig) {
+        const st = morphRig.getState();
+        const shapeLabel = MORPH_SHAPE_META[st.toShape]?.label ?? 'Sphere';
+        ctx.onHudUpdate(
+          `${st.particleCount.toLocaleString()} GPU 粒子 · 当前形态: ${shapeLabel} (${Math.round(st.morphProgress * 100)}%) · 点击画布触发重组脉冲`,
+        );
+      }
     }
   };
 
@@ -510,8 +500,10 @@ export function mountFibonacciMorphScene(ctx: SceneRunContext): ActiveSceneHandl
   return {
     dispose() {
       cancelAnimationFrame(raf);
-      renderer.domElement.removeEventListener('click', onCanvasClick);
-      clearRoot();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      clearMorph();
+      clearParastichy();
       orbit.dispose();
       disposeStage();
     },
@@ -1079,6 +1071,90 @@ export function mountStudioScene(sceneId: string, ctx: SceneRunContext): ActiveS
       return mountMarbleProofScene(ctx);
     case 'alife-ascii-workbench':
       return mountAlifeAsciiScene(ctx);
+    case 'liquid-metal-morph':
+      return mountLiquidMetalScene(ctx);
+    case 'cyber-city-scanner':
+      return mountCyberCityScannerScene(ctx);
+    case 'quantum-network':
+      return mountQuantumNetworkScene(ctx);
+    case 'rails-in-space':
+      return mountRailsInSpaceScene(ctx);
+    case 'sdf-liquid-metaballs':
+      return mountSdfLiquidMetaballsScene(ctx);
+    case 'fluid-neon-shader':
+      return mountFluidNeonShaderScene(ctx);
+    case 'gold-particle-sphere':
+      return mountGoldParticleSphereScene(ctx);
+    case 'resonance-pendulum-lab':
+      return mountResonancePendulumScene(ctx);
+    case 'parametric-jellyfish':
+      return mountParametricJellyfishScene(ctx);
+    case 'cosmic-nebula':
+      return mountCosmicNebulaScene(ctx);
+    case 'relativistic-black-hole':
+      return mountRelativisticBlackHoleScene(ctx);
+    case 'fluid-cursor-field':
+      return mountFluidCursorFieldScene(ctx);
+    case 'gpgpu-text-morphing':
+      return mountTextMorphingScene(ctx);
+    case 'audio-metaballs':
+      return mountAudioMetaballsScene(ctx);
+    case 'ultimate-convergence':
+      return mountUltimateConvergenceScene(ctx);
+    case 'color-sorting-particles':
+      return mountColorSortingParticlesScene(ctx);
+    case 'physics-sandbox':
+      return mountPhysicsSandboxScene(ctx);
+    case 'water-wave-floats':
+      return mountWaterWaveFloatsScene(ctx);
+    case 'elastic-collision-chamber':
+      return mountElasticChamberScene(ctx);
+    case 'geometric-breathing':
+      return mountGeometricBreathingScene(ctx);
+    case 'recursive-juggler':
+      return mountRecursiveJugglerScene(ctx);
+    case 'physics-instance-lab':
+      return mountPhysicsInstanceLabScene(ctx);
+    case 'double-pendulum-wave':
+      return mountDoublePendulumWaveScene(ctx);
+    case 'code-meltdown':
+      return mountCodeMeltdownScene(ctx);
+    case 'ascii-motion-cards':
+      return mountAsciiMotionCardsScene(ctx);
+    case 'trajectory-data-cinema':
+      return mountTrajectoryDataCinemaScene(ctx);
+    case 'air-surface-mouse':
+      return mountAirSurfaceMouseScene(ctx);
+    case 'metaball-liquid-ui':
+      return mountMetaballLiquidUIScene(ctx);
+    case 'cinematic-style-sequence':
+      return mountCinematicSequenceScene(ctx);
+    case 'phyllotaxis-growth':
+      return mountPhyllotaxisGrowthScene(ctx);
+    case 'contour-geometry-motion':
+      return mountContourGeometryScene(ctx);
+    case 'ascii-mask-painter':
+      return mountAsciiMaskPainterScene(ctx);
+    case 'collective-trajectories':
+      return mountCollectiveTrajectoriesScene(ctx);
+    case 'fourier-epicycle-star':
+      return mountFourierEpicycleScene(ctx);
+    case 'every-curve-circle':
+      return mountEveryCurveCircleScene(ctx);
+    case 'particle-morphing-field':
+      return mountParticleMorphFieldScene(ctx);
+    case 'audio-ferrofluid':
+      return mountAudioFerrofluidScene(ctx);
+    case 'ascii-shape-renderer':
+      return mountAsciiShapeRendererScene(ctx);
+    case 'youngs-double-slit':
+      return mountDoubleSlitWavefrontScene(ctx);
+    case 'strange-attractor-rk4':
+      return mountStrangeAttractorScene(ctx);
+    case 'volumetric-aurora':
+      return mountVolumetricAuroraScene(ctx);
+    case 'sum-of-squares-proof':
+      return mountSumOfSquaresProofScene(ctx);
     default:
       return mountBlackHoleScene(ctx);
   }

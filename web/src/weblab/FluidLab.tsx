@@ -667,7 +667,7 @@ export default function FluidLab() {
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-      <div className="relative flex min-h-[480px] flex-col overflow-hidden rounded-xl border border-line bg-[#07090e]">
+      <div className="relative flex min-h-[540px] flex-col overflow-hidden rounded-xl border border-line bg-[#07090e] sm:min-h-[clamp(620px,76vh,860px)]">
         <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/45 px-4 py-2.5 backdrop-blur">
           <div className="flex flex-wrap items-center gap-2">
             {(Object.keys(PRESETS) as PresetId[]).map(id => (
@@ -704,7 +704,7 @@ export default function FluidLab() {
           </div>
         </div>
 
-        <canvas ref={canvasRef} className="h-[460px] w-full flex-1 cursor-crosshair touch-none" />
+        <canvas ref={canvasRef} className="h-[500px] w-full flex-1 cursor-crosshair touch-none sm:h-[clamp(580px,72vh,820px)]" />
 
         <div className="z-10 border-t border-white/10 bg-black/45 px-4 py-2 text-xs text-slate-300 backdrop-blur">
           {PRESETS[preset].desc} · 鼠标或手指在画布上划动即可注入动量与染料涡旋

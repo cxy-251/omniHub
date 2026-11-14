@@ -83,6 +83,19 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
     [allGradients, selectedId],
   );
 
+  const currentCss = useMemo(() => toCssGradient(activeGradient, direction), [activeGradient, direction]);
+  const [prevPaint, setPrevPaint] = useState<{ color: string; image: string }>({
+    color: activeGradient.colors[0],
+    image: currentCss,
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setPrevPaint({ color: activeGradient.colors[0], image: currentCss });
+    }, 580);
+    return () => window.clearTimeout(timer);
+  }, [activeGradient.colors, currentCss]);
+
   const filteredGradients = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allGradients.filter(item => {
@@ -154,19 +167,30 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
 
   const darkSurface = isGradientDark(activeGradient.colors);
 
+  const surfaceBg = darkSurface ? 'rgba(255,255,255,0.08)' : 'rgba(11,16,32,0.06)';
+  const codeBg = darkSurface ? 'rgba(0,0,0,0.24)' : 'rgba(255,255,255,0.36)';
+
   return (
     <div
       className="gradient-atlas-stage"
       data-theme={darkSurface ? 'dark' : 'light'}
       style={surfaceVars}
     >
-      {/* 全幅动态渐变与流体极光背景层 */}
+      {/* 全幅动态渐变与流体极光背景层（双缓冲交叉淡入缩放） */}
       <div className="gradient-backdrop" aria-hidden="true">
         <div
           className="gradient-backdrop__paint"
           style={{
+            backgroundColor: prevPaint.color,
+            backgroundImage: prevPaint.image,
+          }}
+        />
+        <div
+          key={`${activeGradient.id}-${direction}`}
+          className="gradient-backdrop__paint gradient-backdrop__paint--enter"
+          style={{
             backgroundColor: activeGradient.colors[0],
-            backgroundImage: toCssGradient(activeGradient, direction),
+            backgroundImage: currentCss,
           }}
         />
         <AuroraMeshCanvas colors={activeGradient.colors} active={engine === 'aurora'} />
@@ -204,7 +228,7 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
                 padding: '9px 11px',
                 borderRadius: 8,
                 border: '1px solid var(--atlas-border)',
-                background: 'rgba(255,255,255,0.08)',
+                background: surfaceBg,
                 color: 'var(--atlas-ink)',
                 fontSize: 12,
                 fontWeight: 700,
@@ -263,7 +287,7 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
                       : '1px solid var(--atlas-border)',
                     background: isSelected
                       ? 'color-mix(in srgb, var(--atlas-accent), transparent 82%)'
-                      : 'rgba(255,255,255,0.06)',
+                      : surfaceBg,
                     padding: 9,
                   }}
                 >
@@ -548,7 +572,7 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
                 style={{
                   borderRadius: 8,
                   border: '1px solid var(--atlas-border)',
-                  background: 'rgba(0,0,0,0.22)',
+                  background: codeBg,
                   overflow: 'hidden',
                 }}
               >
@@ -571,7 +595,7 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
                       padding: '3px 8px',
                       borderRadius: 999,
                       border: 0,
-                      background: 'rgba(255,255,255,0.14)',
+                      background: surfaceBg,
                       color: 'var(--atlas-ink)',
                       fontSize: 10,
                       fontWeight: 850,
@@ -604,7 +628,7 @@ export function GradientAtlasView({ onCopy }: GradientAtlasViewProps) {
             style={{
               borderRadius: 8,
               border: '1px solid var(--atlas-border)',
-              background: 'rgba(255,255,255,0.06)',
+              background: surfaceBg,
               padding: 12,
               display: 'grid',
               gap: 8,

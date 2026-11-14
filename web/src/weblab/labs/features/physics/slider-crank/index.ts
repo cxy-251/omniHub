@@ -1,0 +1,1 @@
+export { mechanicalLinkagesDefinition } from './SliderCrankDefinition';

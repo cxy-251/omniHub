@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { hexToRgbObj } from './gradientData';
+import { hexToRgbObj, isGradientDark } from './gradientData';
 
 interface AuroraMeshCanvasProps {
   colors: string[];
@@ -24,6 +24,7 @@ export function AuroraMeshCanvas({ colors, active }: AuroraMeshCanvasProps) {
     canvas.height = h;
 
     const palette = (colors.length >= 2 ? colors : ['#111827', '#38BDF8']).map(hexToRgbObj);
+    const darkPalette = isGradientDark(colors);
 
     const onPointerMove = (e: PointerEvent) => {
       const x = e.clientX / Math.max(1, window.innerWidth);
@@ -40,7 +41,7 @@ export function AuroraMeshCanvas({ colors, active }: AuroraMeshCanvasProps) {
       ctx.fillStyle = `rgb(${base.r}, ${base.g}, ${base.b})`;
       ctx.fillRect(0, 0, w, h);
 
-      ctx.globalCompositeOperation = 'screen';
+      ctx.globalCompositeOperation = darkPalette ? 'screen' : 'source-over';
 
       for (let i = 0; i < 5; i++) {
         const c = palette[i % palette.length];
@@ -58,8 +59,10 @@ export function AuroraMeshCanvas({ colors, active }: AuroraMeshCanvasProps) {
         const radius = Math.max(w, h) * (0.58 + (i % 3) * 0.14);
 
         const grad = ctx.createRadialGradient(ox, oy, radius * 0.04, ox, oy, radius);
-        grad.addColorStop(0, `rgba(${c.r}, ${c.g}, ${c.b}, 0.86)`);
-        grad.addColorStop(0.5, `rgba(${c.r}, ${c.g}, ${c.b}, 0.38)`);
+        const peakAlpha = darkPalette ? 0.86 : 0.72;
+        const midAlpha = darkPalette ? 0.38 : 0.30;
+        grad.addColorStop(0, `rgba(${c.r}, ${c.g}, ${c.b}, ${peakAlpha})`);
+        grad.addColorStop(0.5, `rgba(${c.r}, ${c.g}, ${c.b}, ${midAlpha})`);
         grad.addColorStop(1, `rgba(${c.r}, ${c.g}, ${c.b}, 0)`);
 
         ctx.fillStyle = grad;

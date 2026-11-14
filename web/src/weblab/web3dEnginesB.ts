@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createGpuLifeEngine, type LifeRule } from './gpuLifeEngine';
 import {
   attachOrbitCamera,
   createThreeStage,
@@ -12,257 +13,18 @@ import {
 export function mountGpuEvolutionLifeScene(ctx: SceneRunContext): ActiveSceneHandle {
   const { renderer, scene, camera, disposeStage } = createThreeStage(ctx.container, 42);
   scene.background = new THREE.Color('#060910');
-  camera.up.set(0, 0, 1);
   const orbit = attachOrbitCamera(renderer.domElement, camera, {
-    yaw: 0.0,
+    yaw: 0.25,
     pitch: 0.72,
-    distance: 12.2,
+    distance: 11.4,
     minDistance: 5.5,
     maxDistance: 18,
   });
 
-  const GRID = 96;
-  const BOARD = 7.8;
-
-  const gpgpuScene = new THREE.Scene();
-  const gpgpuCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const fullVert = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
-
-  const makeTarget = () =>
-    new THREE.WebGLRenderTarget(GRID, GRID, {
-      depthBuffer: false,
-      format: THREE.RGBAFormat,
-      magFilter: THREE.NearestFilter,
-      minFilter: THREE.NearestFilter,
-      type: THREE.UnsignedByteType,
-      wrapS: THREE.RepeatWrapping,
-      wrapT: THREE.RepeatWrapping,
-    });
-  const targets: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] = [makeTarget(), makeTarget()];
-  let curTarget: 0 | 1 = 0;
-  let generation = 0;
-  let seedCounter = 1;
-
-  const initMat = new THREE.ShaderMaterial({
-    vertexShader: fullVert,
-    fragmentShader: `
-      precision highp float;
-      varying vec2 vUv;
-      uniform float uSeed;
-      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)) + uSeed * 17.13) * 43758.5453); }
-      void main(){
-        float cluster = 0.72 + 0.28 * sin(vUv.x * 27.0 + sin(vUv.y * 19.0 + uSeed));
-        float alive = step(hash(gl_FragCoord.xy), 0.25 * cluster);
-        float species = hash(gl_FragCoord.yx + vec2(73.0, 19.0));
-        gl_FragColor = vec4(alive, species, alive, alive * 0.04);
-      }
-    `,
-    uniforms: { uSeed: { value: 1 } },
-  });
-
-  const editMat = new THREE.ShaderMaterial({
-    vertexShader: fullVert,
-    fragmentShader: `
-      precision highp float;
-      varying vec2 vUv;
-      uniform vec4 uBrush;
-      uniform sampler2D uState;
-      uniform float uSpecies;
-      void main(){
-        vec4 s = texture2D(uState, vUv);
-        float d = distance(vUv, uBrush.xy);
-        if (d <= uBrush.z) {
-          if (uBrush.w > 0.5) {
-            float edge = smoothstep(uBrush.z, uBrush.z * 0.5, d);
-            s = vec4(edge, uSpecies, max(s.b, edge), edge * 0.05);
-          } else {
-            s = vec4(0.0, s.g, max(s.b, 0.2), 0.0);
-          }
-        }
-        gl_FragColor = s;
-      }
-    `,
-    uniforms: {
-      uBrush: { value: new THREE.Vector4(0.5, 0.5, 0.03, 1) },
-      uSpecies: { value: 0.5 },
-      uState: { value: null },
-    },
-  });
-
-  const stepMat = new THREE.ShaderMaterial({
-    vertexShader: fullVert,
-    fragmentShader: `
-      precision highp float;
-      varying vec2 vUv;
-      uniform float uMutation;
-      uniform float uRule;
-      uniform float uSeed;
-      uniform float uTrailDecay;
-      uniform sampler2D uState;
-      uniform vec2 uTexel;
-      float aliveAt(vec2 o){ return step(0.5, texture2D(uState, vUv + o * uTexel).r); }
-      vec4 stateAt(vec2 o){ return texture2D(uState, vUv + o * uTexel); }
-      float hash(vec2 p){ return fract(sin(dot(p, vec2(41.13, 289.91)) + uSeed * 11.7) * 45758.5453); }
-      void main(){
-        vec4 c = texture2D(uState, vUv);
-        float n00 = aliveAt(vec2(-1.0,-1.0)); float n10 = aliveAt(vec2(0.0,-1.0)); float n20 = aliveAt(vec2(1.0,-1.0));
-        float n01 = aliveAt(vec2(-1.0, 0.0)); float n21 = aliveAt(vec2(1.0, 0.0));
-        float n02 = aliveAt(vec2(-1.0, 1.0)); float n12 = aliveAt(vec2(0.0, 1.0)); float n22 = aliveAt(vec2(1.0, 1.0));
-        float nb = n00 + n10 + n20 + n01 + n21 + n02 + n12 + n22;
-        float alive = step(0.5, c.r);
-        float born = 0.0; float survives = 0.0;
-        if (uRule < 0.5) {
-          born = 1.0 - step(0.1, abs(nb - 3.0));
-          survives = max(1.0 - step(0.1, abs(nb - 2.0)), 1.0 - step(0.1, abs(nb - 3.0)));
-        } else if (uRule < 1.5) {
-          born = max(1.0 - step(0.1, abs(nb - 3.0)), 1.0 - step(0.1, abs(nb - 6.0)));
-          survives = max(1.0 - step(0.1, abs(nb - 2.0)), 1.0 - step(0.1, abs(nb - 3.0)));
-        } else {
-          born = 1.0 - step(0.1, abs(nb - 2.0));
-          survives = 0.0;
-        }
-        float nextAlive = max((1.0 - alive) * born, alive * survives);
-        float spSum = stateAt(vec2(-1.0,-1.0)).g*n00 + stateAt(vec2(0.0,-1.0)).g*n10 + stateAt(vec2(1.0,-1.0)).g*n20 +
-                      stateAt(vec2(-1.0, 0.0)).g*n01 + stateAt(vec2(1.0, 0.0)).g*n21 + stateAt(vec2(-1.0, 1.0)).g*n02 +
-                      stateAt(vec2(0.0, 1.0)).g*n12 + stateAt(vec2(1.0, 1.0)).g*n22;
-        float inh = spSum / max(1.0, nb);
-        float mRoll = hash(gl_FragCoord.xy + vec2(uSeed, c.a * 97.0));
-        float mShift = (hash(gl_FragCoord.yx + vec2(31.0, uSeed)) - 0.5) * 0.42;
-        inh = fract(inh + step(mRoll, uMutation) * mShift);
-        float nextSp = mix(inh, c.g, alive * nextAlive);
-        float trail = max(c.b * uTrailDecay, alive * 0.96);
-        float age = nextAlive > 0.5 ? min(1.0, c.a + 0.035) : 0.0;
-        gl_FragColor = vec4(nextAlive, nextSp, trail, age);
-      }
-    `,
-    uniforms: {
-      uMutation: { value: 0.05 },
-      uRule: { value: 0 },
-      uSeed: { value: 1 },
-      uState: { value: null },
-      uTexel: { value: new THREE.Vector2(1 / GRID, 1 / GRID) },
-      uTrailDecay: { value: 0.92 },
-    },
-  });
-
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), initMat);
-  gpgpuScene.add(quad);
-
-  const resetLife = () => {
-    seedCounter += 1;
-    initMat.uniforms.uSeed.value = seedCounter;
-    quad.material = initMat;
-    renderer.setRenderTarget(targets[0]);
-    renderer.render(gpgpuScene, gpgpuCam);
-    renderer.setRenderTarget(targets[1]);
-    renderer.render(gpgpuScene, gpgpuCam);
-    renderer.setRenderTarget(null);
-    curTarget = 0;
-    generation = 0;
-  };
-  resetLife();
-
-  // Create InstancedBufferGeometry for 96x96 cells
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const instGeo = new THREE.InstancedBufferGeometry();
-  instGeo.setIndex(box.index?.clone() ?? null);
-  Object.entries(box.attributes).forEach(([k, attr]) => instGeo.setAttribute(k, attr.clone()));
-  box.dispose();
-
-  const cellCount = GRID * GRID;
-  const offsets = new Float32Array(cellCount * 2);
-  const uvs = new Float32Array(cellCount * 2);
-  let cur = 0;
-  for (let y = 0; y < GRID; y++) {
-    for (let x = 0; x < GRID; x++) {
-      offsets[cur * 2] = ((x + 0.5) / GRID - 0.5) * BOARD;
-      offsets[cur * 2 + 1] = ((y + 0.5) / GRID - 0.5) * BOARD;
-      uvs[cur * 2] = (x + 0.5) / GRID;
-      uvs[cur * 2 + 1] = (y + 0.5) / GRID;
-      cur++;
-    }
-  }
-  instGeo.setAttribute('instanceOffset', new THREE.InstancedBufferAttribute(offsets, 2));
-  instGeo.setAttribute('instanceUv', new THREE.InstancedBufferAttribute(uvs, 2));
-  instGeo.instanceCount = cellCount;
-
-  const cellMat = new THREE.ShaderMaterial({
-    vertexShader: `
-      attribute vec2 instanceOffset;
-      attribute vec2 instanceUv;
-      varying float vAge;
-      varying float vAlive;
-      varying vec3 vNormal;
-      varying float vSpecies;
-      varying float vTrail;
-      uniform float uCellSize;
-      uniform float uHeight;
-      uniform sampler2D uState;
-      void main(){
-        vec4 st = texture2D(uState, instanceUv);
-        float alive = step(0.5, st.r);
-        float visTrail = smoothstep(0.025, 0.72, st.b) * (1.0 - alive);
-        float h = alive * uHeight + visTrail * uHeight * 0.16;
-        vec3 tr = position;
-        tr.xy *= uCellSize * mix(0.72, 0.9, alive);
-        tr.z = (position.z + 0.5) * max(0.018, h);
-        tr.xy += instanceOffset;
-        vAge = st.a;
-        vAlive = alive;
-        vNormal = normalize(normalMatrix * normal);
-        vSpecies = st.g;
-        vTrail = visTrail;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(tr, 1.0);
-      }
-    `,
-    fragmentShader: `
-      precision highp float;
-      varying float vAge;
-      varying float vAlive;
-      varying vec3 vNormal;
-      varying float vSpecies;
-      varying float vTrail;
-      uniform float uPalette;
-      vec3 palette(float v){
-        if (uPalette < 0.5) return 0.56 + 0.44 * cos(6.28318 * (v + vec3(0.0, 0.66, 0.34)));
-        if (uPalette < 1.5) return mix(vec3(0.05, 0.85, 0.72), vec3(0.22, 0.34, 1.0), smoothstep(0.05, 0.95, v));
-        vec3 low = mix(vec3(0.18, 0.92, 0.38), vec3(0.95, 0.78, 0.18), smoothstep(0.0, 0.55, v));
-        return mix(low, vec3(0.92, 0.22, 0.62), smoothstep(0.58, 1.0, v));
-      }
-      void main(){
-        if (vAlive < 0.5 && vTrail < 0.025) discard;
-        vec3 base = palette(vSpecies);
-        vec3 lDir = normalize(vec3(-0.42, 0.58, 0.7));
-        float dif = 0.34 + max(0.0, dot(vNormal, lDir)) * 0.76;
-        float rim = pow(1.0 - max(0.0, vNormal.z), 2.4);
-        float flash = vAlive * (1.0 - smoothstep(0.0, 0.18, vAge));
-        vec3 liveCol = base * dif + base * rim * 0.32 + flash * base * 0.42;
-        vec3 trailCol = mix(vec3(0.015, 0.035, 0.07), base * 0.32, vTrail);
-        gl_FragColor = vec4(mix(trailCol, liveCol, vAlive), 1.0);
-      }
-    `,
-    uniforms: {
-      uCellSize: { value: BOARD / GRID },
-      uHeight: { value: 0.14 },
-      uPalette: { value: 0 },
-      uState: { value: null },
-    },
-  });
-
-  const instMesh = new THREE.Mesh(instGeo, cellMat);
-  instMesh.frustumCulled = false;
-  scene.add(instMesh);
-
-  const baseBoard = new THREE.Mesh(
-    new THREE.PlaneGeometry(BOARD + 0.16, BOARD + 0.16),
-    new THREE.MeshBasicMaterial({ color: '#0b1019' }),
-  );
-  baseBoard.position.z = -0.02;
-  scene.add(baseBoard);
+  const engine = createGpuLifeEngine(renderer, 96);
+  scene.add(engine.boardGroup);
 
   const raycaster = new THREE.Raycaster();
-  const hitPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  const hitPt = new THREE.Vector3();
   let accum = 0;
   let raf = 0;
   let lastT = performance.now();
@@ -275,26 +37,17 @@ export function mountGpuEvolutionLifeScene(ctx: SceneRunContext): ActiveSceneHan
 
     if (orbit.state.pointerDown) {
       raycaster.setFromCamera(orbit.state.pointerNdc, camera);
-      if (raycaster.ray.intersectPlane(hitPt ? hitPlane : hitPlane, hitPt)) {
-        const uvX = hitPt.x / BOARD + 0.5;
-        const uvY = hitPt.y / BOARD + 0.5;
-        if (uvX >= 0 && uvX <= 1 && uvY >= 0 && uvY <= 1) {
-          orbit.state.dragging = false; // paint instead of orbiting when hitting board
-          const nxt: 0 | 1 = curTarget === 0 ? 1 : 0;
-          editMat.uniforms.uState.value = targets[curTarget].texture;
-          editMat.uniforms.uBrush.value.set(
-            uvX,
-            uvY,
-            Number(p.brushSize ?? 3) / GRID,
-            orbit.state.button === 2 ? 0 : 1,
-          );
-          editMat.uniforms.uSpecies.value = (now * 0.0003 + uvX * 0.5 + uvY * 0.7) % 1;
-          quad.material = editMat;
-          renderer.setRenderTarget(targets[nxt]);
-          renderer.render(gpgpuScene, gpgpuCam);
-          renderer.setRenderTarget(null);
-          curTarget = nxt;
-        }
+      const hits = raycaster.intersectObject(engine.baseBoard, false);
+      if (hits.length > 0 && hits[0].uv) {
+        orbit.state.dragging = false;
+        const uv = hits[0].uv;
+        engine.paintUv(
+          uv.x,
+          uv.y,
+          Number(p.brushSize ?? 3),
+          orbit.state.button === 2,
+          (now * 0.0003 + uv.x * 0.5 + uv.y * 0.7) % 1,
+        );
       }
     }
 
@@ -302,47 +55,29 @@ export function mountGpuEvolutionLifeScene(ctx: SceneRunContext): ActiveSceneHan
     accum += dt * spd;
     const steps = Math.min(8, Math.floor(accum));
     accum -= steps;
-    const ruleStr = String(p.rule ?? 'conway');
-    const ruleNum = ruleStr === 'conway' ? 0 : ruleStr === 'highlife' ? 1 : 2;
+    const ruleStr = String(p.rule ?? 'conway') as LifeRule;
 
     for (let s = 0; s < steps; s++) {
-      const nxt: 0 | 1 = curTarget === 0 ? 1 : 0;
-      stepMat.uniforms.uMutation.value = Number(p.mutation ?? 0.05);
-      stepMat.uniforms.uRule.value = ruleNum;
-      stepMat.uniforms.uSeed.value = seedCounter + generation * 0.0013;
-      stepMat.uniforms.uTrailDecay.value = Number(p.trailDecay ?? 0.92);
-      stepMat.uniforms.uState.value = targets[curTarget].texture;
-      quad.material = stepMat;
-      renderer.setRenderTarget(targets[nxt]);
-      renderer.render(gpgpuScene, gpgpuCam);
-      renderer.setRenderTarget(null);
-      curTarget = nxt;
-      generation++;
+      engine.step(ruleStr, Number(p.mutation ?? 0.05), Number(p.trailDecay ?? 0.92));
     }
 
     const audio = ctx.getAudioPulse();
-    cellMat.uniforms.uHeight.value = Number(p.cellHeight ?? 0.14) * (1 + audio.bass * 1.4);
-    cellMat.uniforms.uPalette.value = Number(p.palette ?? 0);
-    cellMat.uniforms.uState.value = targets[curTarget].texture;
+    engine.updateAppearance(Number(p.cellHeight ?? 0.14) * (1 + audio.bass * 1.4), Number(p.palette ?? 0));
 
     renderer.render(scene, camera);
-    if (generation % 6 === 0) {
-      ctx.onHudUpdate(`GRID: 96×96 · GEN: ${generation} · RULE: ${ruleStr.toUpperCase()}`);
+    if (engine.getGeneration() % 6 === 0) {
+      ctx.onHudUpdate(`GRID: ${engine.getGridSize()}×${engine.getGridSize()} · GEN: ${engine.getGeneration()} · RULE: ${ruleStr.toUpperCase()}`);
     }
     raf = requestAnimationFrame(animate);
   };
   raf = requestAnimationFrame(animate);
 
   return {
-    reset: resetLife,
+    reset: () => engine.reset('random', 0.25),
     dispose: () => {
       cancelAnimationFrame(raf);
       orbit.dispose();
-      targets.forEach((t) => t.dispose());
-      initMat.dispose();
-      editMat.dispose();
-      stepMat.dispose();
-      quad.geometry.dispose();
+      engine.dispose();
       disposeStage();
     },
   };

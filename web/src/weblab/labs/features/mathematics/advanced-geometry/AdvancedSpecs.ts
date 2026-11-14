@@ -1,0 +1,85 @@
+import type { ParametricStudioSpec } from '../../../templates/ParametricStudioSpec';
+import { studioDisplayHelp,studioPlayback } from '../../../templates/StudioParameters';
+import { playbackHelp } from '../../../ui/experiment/ParameterPresentation';
+import type { ParameterValues } from '../../../parameters/ParameterSchema';
+import { ellipseStudioShared } from '../ellipse-studio/EllipseSpecs';
+import { conicSpecs } from '../conic-studio/ConicSpecs';
+import { conicStudios } from '../conic-relations/ConicObservations';
+import { billiardScene,conjugateScene,hyperbolaProductScene,hyperbolaSectorScene,involuteScene,parabolaAreaScene,parabolaEvoluteScene,polarScene } from './AdvancedScenes';
+import {advancedInquirySpec} from './AdvancedInquiry';
+
+const poleSchema=[{kind:'toggle' as const,key:'automatic',label:'极点自动巡游',defaultValue:true},
+    {kind:'number' as const,key:'poleX',label:'极点横坐标',defaultValue:3,minimum:-3.1,maximum:3.1,step:.01,decimals:2},
+    {kind:'number' as const,key:'poleY',label:'极点纵坐标',defaultValue:0,minimum:-3.1,maximum:3.1,step:.01,decimals:2}];
+const poleHelp={automatic:{label:'让极点自动移动',hint:'关闭后直接拖动金点；拖动也会自动关闭巡游',change:'live' as const},
+    poleX:{label:'极点横坐标',hint:'手动构型的精确横坐标，也可以直接在画布拖动',rangeLabels:['向左','向右'] as [string,string],change:'live' as const},
+    poleY:{label:'极点纵坐标',hint:'手动构型的精确纵坐标，坐标原点有明确退化提示',rangeLabels:['向下','向上'] as [string,string],change:'live' as const}};
+const poleDrag:ParametricStudioSpec['drag']=(id,p):ParameterValues=>id==='pole'?{automatic:false,poleX:p.x,poleY:p.y}:{};
+const parabola=conicSpecs[0],hyperbola=conicSpecs[1];
+export const advancedGeometrySpecs:readonly ParametricStudioSpec[]=conicStudios([
+    {id:'circle-polar-duality',tab:'极点、极线与反演',frame:c=>polarScene(c,true),drag:poleDrag,
+        object:{id:'circle-polar',label:'同一圆 · 圆幂与极线',keys:['speed'],chain:['极点 P','反演点 P′','极线','实切线条数']},
+        schema:[...poleSchema,...studioPlayback],parameters:{common:['automatic','speed','showGuides'],help:{...studioDisplayHelp,...poleHelp,speed:playbackHelp}},
+        presets:[{id:'outside',label:'圆外双切线',hint:'拖动后观察两切点组成的极线',values:{automatic:false,poleX:3,poleY:1}},
+            {id:'inside',label:'圆内无实切线',hint:'极线仍存在，但不捏造圆内切点',values:{automatic:false,poleX:.9,poleY:.6}},
+            {id:'center',label:'中心退化',hint:'中心的极线在无穷远，画面给出说明',values:{automatic:false,poleX:0,poleY:0}}],
+        presentation:{title:'点和直线，可以互相对应',subtitle:'把反演、切点弦与圆幂放进同一构型。',readout:'极线方程残差',compactPlotAspect:1.1,
+            steps:[{title:'极线不只定义在圆外',description:'圆外点 P 的两条切线相交于 P，两个切点连成极线。P 进入圆内后实切线消失，极线由同一方程继续定义。'},
+                {title:'用手拖出不同条件',description:'拖动金点会关闭巡游。小图把坐标按半径归一化；中心退化和画外极线都有明确提示，不搬动固定参考圆。'}]}},
+    {...ellipseStudioShared,id:'ellipse-polar-duality',tab:'极线与切点弦',frame:c=>polarScene(c),drag:poleDrag,
+        schema:[...ellipseStudioShared.schema,...poleSchema],parameters:{common:['eccentricity','automatic','speed'],help:{...ellipseStudioShared.parameters.help,...poleHelp}},
+        presentation:{title:'圆的极线，也能推广到椭圆',subtitle:'同一对半轴，将点、切线和切点弦联系起来。',readout:'极线方程残差',compactPlotAspect:1.1,
+            steps:[{title:'从标准方程直接得到极线',description:'将曲线上的二次项换成当前极点与变量的乘积，得到 Pₓx/a²+Pᵧy/b²=1。极点在边界上时，极线就是该点切线。'},
+                {title:'仿射前后是同一构造',description:'小图将椭圆变成单位圆，点和直线同步变换。拖动金点穿越边界，观察实切点数量如何改变。'}]}},
+    {...ellipseStudioShared,id:'ellipse-conjugate-diameters',tab:'共轭直径与弦中点',frame:conjugateScene,
+        presentation:{title:'不垂直，也能保持共轭关系',subtitle:'平行弦的中点、仿射变换与恒面积一起运动。',readout:'弦中点到 OP 误差',compactPlotAspect:1.1,
+            steps:[{title:'让整族平行弦一起移动',description:'紫色弦都平行于金色直径 OQ，白色中点始终落在红色直径 OP 上。旋转的是整个有效构型，不是独立摆动的装饰线。'},
+                {title:'把直角变成共轭',description:'小图中单位圆的两直径垂直；压缩为椭圆后通常不再垂直，但平行弦中点关系和行列式面积 ab 一直保留。'}]}},
+    {...ellipseStudioShared,id:'ellipse-confocal-billiard',tab:'共焦焦散与台球',frame:billiardScene,
+        presets:[...ellipseStudioShared.presets,
+            {id:'grazing',label:'贴边织网',hint:'较浅的椭圆焦散，沿边界织出密集轨迹',values:{eccentricity:.6,caustic:.14,causticBranch:'ellipse',ensemble:true}},
+            {id:'crossing',label:'穿越中部',hint:'切换到双曲焦散分支，轨道穿越中央区域',values:{eccentricity:.6,caustic:.55,causticBranch:'hyperbola',ensemble:true}},
+            {id:'focal',label:'焦点临界',hint:'λ=b²，单独处理退化焦点轨道',values:{eccentricity:.6,causticBranch:'critical',ensemble:true}},
+            {id:'near-four',label:'接近四周期',hint:'λ/b²≈1/(2−e²)；读数显示实际四次返回缺口，不强制闭合',values:{eccentricity:.6,caustic:.61,causticBranch:'ellipse',ensemble:true}}],
+        schema:[...ellipseStudioShared.schema,{kind:'number',key:'caustic',label:'所选焦散分支中的比例',defaultValue:.55,minimum:.12,maximum:.88,step:.01,decimals:2},
+            {kind:'select',key:'causticBranch',label:'焦散分支',defaultValue:'ellipse',options:[{value:'ellipse',label:'椭圆焦散'},{value:'critical',label:'退化焦点轨道'},{value:'hyperbola',label:'双曲焦散'}]},
+            {kind:'number',key:'orbits',label:'独立初值数',defaultValue:6,minimum:3,maximum:8,step:1,decimals:0},
+            {kind:'number',key:'selectedOrbit',label:'选中轨道索引',defaultValue:0,minimum:0,maximum:7,step:1,decimals:0},
+            {kind:'toggle',key:'ensemble',label:'成束弧长示踪',defaultValue:true}],
+        parameters:{common:['causticBranch','caustic','speed'],help:{...ellipseStudioShared.parameters.help,
+            caustic:{label:'反射轨道深入多少',hint:'改变共享焦散，整条反射轨道重新计算；不是小球数量',rangeLabels:['分支起点','分支末端'],change:'live'},
+            causticBranch:{hint:'椭圆、双曲与焦点退化分别计算；原 λ/b² 参数仍在椭圆分支使用'},orbits:{hint:'同一边界上的独立初值；示踪点不相互碰撞',rangeLabels:['少量轨道','成束织网']},
+            selectedOrbit:{hint:'只突出这条轨道的当前段及其碰撞截面',rangeLabels:['第一条','第八条']},ensemble:{hint:'开启真实分段弧长示踪；关闭保留原有起点巡游模型'}}},
+        presentation:{title:'成束反射，共享一条焦散',subtitle:'选择椭圆、双曲或焦点退化分支，观察独立轨道的真实示踪。',readout:'轨道 λ 最大误差',compactPlotAspect:1.1,
+            steps:[{title:'弧长示踪与持续反射',description:'每条轨道由独立初值出发，按实际弧长推进；逐次求交和法向反射，历史有界保留。金色为选中的当前段，淡线包含轨道预演。'},
+                {title:'分支、返回缺口与旧构造',description:'副图显示同一批轨道的真实碰撞截面，四次返回距离可检验近周期。关闭成束示踪后保留原起点巡游的 48 段构造模式；两种时间语义分别说明。'}]}},
+    {id:'parabola-segment-quadrature',tab:'弓形求积与 4/3',frame:parabolaAreaScene,object:parabola.object,
+        schema:[...parabola.schema,{kind:'number',key:'halfChord',label:'横向半弦宽 h',defaultValue:1.25,minimum:.65,maximum:1.5,step:.05,decimals:2},
+            {kind:'number',key:'depth',label:'细分层数',defaultValue:3,minimum:0,maximum:5,step:1,decimals:0}],
+        parameters:{common:['halfChord','depth','focal'],help:{...parabola.parameters.help,
+            halfChord:{label:'弓形有多宽',hint:'改变两端横坐标间距；弓形与首层三角形的面积比不变',rangeLabels:['较窄','较宽'],change:'live'},
+            depth:{label:'填入多少层三角形',hint:'每层面积缩小为上一层的四分之一；有限层仍留有误差',rangeLabels:['只看首层','继续填满'],change:'live'}}},
+        presentation:{title:'4/3，来自不断填入的三角形',subtitle:'用穷竭法连接抛物线、相似关系与等比级数。',readout:'剩余面积',compactPlotAspect:1.1,
+            steps:[{title:'弦与切线方向确定首层三角形',description:'三角形顶点处的切线平行于弦。两个剩余弓形继续做同样构造，每层新增面积合计为上一层的四分之一。'},
+                {title:'同刻度比较有限和与极限',description:'不同颜色区分实际细分层。副图同时比较首层、已填和精确面积：S首层×(1+1/4+1/16+…)=4S首层/3；有限层始终保留可测的面积缺口。'}]}},
+    {schema:parabola.schema,parameters:parabola.parameters,object:parabola.object,id:'parabola-normal-envelope',tab:'法线包络与密切圆',frame:parabolaEvoluteScene,
+        presentation:{title:'法线的交织，生出另一条曲线',subtitle:'抛物线、密切圆和渐屈线由同一组导数确定。',readout:'圆心距离误差',compactPlotAspect:1.1,
+            steps:[{title:'从局部弯曲找到圆心',description:'金色圆弧在橙点处匹配原曲线的切线和曲率。它的圆心位于法线上，金线长度就是实际曲率半径。'},
+                {title:'尖点来自二次与三次关系',description:'副图在同一横坐标 u 下对照 Cₓ、Cᵧ 与曲率半径。消去 u 得到 4(Cᵧ−2f)³=27fCₓ²；圆心轨迹既是半立方抛物线，也是法线族的包络。'}]}},
+    {schema:hyperbola.schema,parameters:hyperbola.parameters,object:hyperbola.object,id:'hyperbola-asymptotic-product',tab:'渐近坐标与乘积',frame:hyperbolaProductScene,
+        presentation:{title:'换一组坐标，看见恒定乘积',subtitle:'一般双曲线与 UV=1 通过线性变换相连。',readout:'UV−1 误差',compactPlotAspect:.95,
+            steps:[{title:'坐标轴沿着固定渐近线',description:'定义 U=x/a+y/b、V=x/a−y/b，原方程因式分解为 UV=1。主图的坐标网格通常斜交，不能当作原来的直角网格。'},
+                {title:'等面积有两种不同坐标表达',description:'主图平行四边形面积保持 ab/2，小图在 U、V 正交坐标下的矩形面积保持 1。二者数值不同，来自变换的面积倍率。'}]}},
+    {schema:hyperbola.schema,parameters:hyperbola.parameters,object:hyperbola.object,id:'hyperbola-sector-logarithm',tab:'双曲扇形与对数',frame:hyperbolaSectorScene,
+        presentation:{title:'双曲参数，也能用面积定义',subtitle:'把 cosh、sinh、指数与对数放进同一构型。',readout:'近似面积误差',compactPlotAspect:.95,
+            steps:[{title:'扇形参数并不是普通角度',description:'橙点写成 (a cosh u,b sinh u)，它与正半轴夹出的有向扇形面积为 abu/2。u 为负时面积方向反转。'},
+                {title:'同一个 u 出现在积分里',description:'换到 U=eᵘ、V=e⁻ᵘ 后，1/U 曲线下从 1 到 U 的有向面积为 ln U=u。主图和小图分别标明坐标与面积含义。'}]}},
+    {id:'circle-involute-unwinding',tab:'放绳与圆的渐开线',frame:involuteScene,
+        object:{id:'circle-involute',label:'固定圆 · 无滑动放绳',keys:['radius','speed'],chain:['圆弧长 rt','切线绳段','笔尖轨迹','渐开线']},
+        schema:[{kind:'number',key:'radius',label:'基圆半径 r',defaultValue:.8,minimum:.55,maximum:.95,step:.05,decimals:2},...studioPlayback],
+        parameters:{common:['radius','speed','showGuides'],help:{...studioDisplayHelp,speed:playbackHelp,
+            radius:{label:'基圆尺寸',hint:'同时改变基圆、绳长与笔尖轨迹，放绳关系始终保持',rangeLabels:['较小基圆','较大基圆'],change:'live'}}},
+        presentation:{title:'一根贴着圆的绳，画出渐开线',subtitle:'弧长、切线与生成轨迹持续联动。',readout:'绳弧等长误差',compactPlotAspect:1.05,
+            steps:[{title:'绳子始终沿基圆切线拉直',description:'紫点为圆上的接触点，橙点为自由绳端。圆心不动，金色直绳随放绳过程改变长度和方向。'},
+                {title:'轨迹来自等长约束',description:'直绳长度始终等于已展开的圆弧 rt。自动放绳、收绳形成往返演示；这条渐开线也连接齿轮齿廓的构造原理。'}]}},
+]).map(advancedInquirySpec);

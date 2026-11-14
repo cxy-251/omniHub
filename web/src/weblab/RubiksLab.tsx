@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { api } from '../api';
 import { isSolvedState, type SolveResult } from './rubiksSolver';
 
 type Axis = 'x' | 'y' | 'z';
 type FaceKey = 'px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz';
-type PaletteKey = 'classic' | 'pastel' | 'neon';
-type MaterialKey = 'glossy' | 'matte' | 'metal';
+type PaletteKey = 'classic' | 'macaron' | 'stickerless' | 'nordic' | 'cyber' | 'obsidian';
+type MaterialKey = 'glossy' | 'matte' | 'metal' | 'crystal';
 
 interface Vec3 { x: number; y: number; z: number }
 interface Quat { x: number; y: number; z: number; w: number }
@@ -27,27 +30,158 @@ interface Cubelet {
 
 const PALETTES: Record<PaletteKey, { label: string; body: string; faces: Record<FaceKey, string> }> = {
   classic: {
-    label: '经典竞速',
-    body: '#161920',
-    faces: { py: '#f8fafc', ny: '#facc15', px: '#ef4444', nx: '#f97316', pz: '#22c55e', nz: '#3b82f6' },
+    label: '竞速亮彩',
+    body: '#1e2430',
+    faces: { py: '#f8fafc', ny: '#fbbf24', px: '#f43f5e', nx: '#fb923c', pz: '#10b981', nz: '#3b82f6' },
   },
-  pastel: {
-    label: '柔和粉彩',
-    body: '#222631',
-    faces: { py: '#fffbeb', ny: '#fde68a', px: '#fda4af', nx: '#fdba74', pz: '#86efac', nz: '#93c5fd' },
+  macaron: {
+    label: '莫兰迪柔彩',
+    body: '#353b4a',
+    faces: { py: '#fdfbf7', ny: '#f6d88c', px: '#ea8697', nx: '#f2a97e', pz: '#7cc9a4', nz: '#7aaee8' },
   },
-  neon: {
-    label: '赛博霓虹',
-    body: '#0d1017',
-    faces: { py: '#ecfeff', ny: '#fde047', px: '#f43f5e', nx: '#fb923c', pz: '#10b981', nz: '#38bdf8' },
+  stickerless: {
+    label: '原色无框',
+    body: '#475569',
+    faces: { py: '#f8fafc', ny: '#facc15', px: '#ef4444', nx: '#f97316', pz: '#22c55e', nz: '#2563eb' },
+  },
+  nordic: {
+    label: '北欧矿彩',
+    body: '#2a313d',
+    faces: { py: '#eef2f6', ny: '#e5b869', px: '#d66853', nx: '#e08e55', pz: '#4ea898', nz: '#4b7bec' },
+  },
+  cyber: {
+    label: '极光霓虹',
+    body: '#191c2b',
+    faces: { py: '#ecfeff', ny: '#facc15', px: '#f43f5e', nx: '#ff7b29', pz: '#14f195', nz: '#00d2ff' },
+  },
+  obsidian: {
+    label: '曜石暗金',
+    body: '#171a23',
+    faces: { py: '#e2e8f0', ny: '#eab308', px: '#be123c', nx: '#c2410c', pz: '#059669', nz: '#1d4ed8' },
   },
 };
 
-const MATERIALS: Record<MaterialKey, { label: string; ambient: number; diffuse: number; specular: number; shininess: number; stickerInset: number }> = {
-  glossy: { label: '亮面树脂', ambient: 0.58, diffuse: 0.42, specular: 0.36, shininess: 28, stickerInset: 0.13 },
-  matte: { label: '磨砂塑料', ambient: 0.68, diffuse: 0.34, specular: 0.08, shininess: 8, stickerInset: 0.14 },
-  metal: { label: '阳极金属', ambient: 0.46, diffuse: 0.50, specular: 0.55, shininess: 42, stickerInset: 0.16 },
+const MATERIALS: Record<MaterialKey, {
+  label: string;
+  bevel: number;
+  stickerFill: number;
+  stickerCorner: number;
+  bodyRoughness: number;
+  bodyMetalness: number;
+  bodyClearcoat: number;
+  bodyClearcoatRoughness: number;
+  bodyEnvIntensity: number;
+  stickerRoughness: number;
+  stickerMetalness: number;
+  stickerClearcoat: number;
+  stickerClearcoatRoughness: number;
+  stickerEnvIntensity: number;
+}> = {
+  glossy: {
+    label: 'UV 亮釉',
+    bevel: 0.092,
+    stickerFill: 0.88,
+    stickerCorner: 0.075,
+    bodyRoughness: 0.36,
+    bodyMetalness: 0.05,
+    bodyClearcoat: 0.48,
+    bodyClearcoatRoughness: 0.22,
+    bodyEnvIntensity: 0.85,
+    stickerRoughness: 0.68,
+    stickerMetalness: 0.0,
+    stickerClearcoat: 0.0,
+    stickerClearcoatRoughness: 0.45,
+    stickerEnvIntensity: 0.22,
+  },
+  matte: {
+    label: '丝绒哑光',
+    bevel: 0.096,
+    stickerFill: 0.91,
+    stickerCorner: 0.085,
+    bodyRoughness: 0.68,
+    bodyMetalness: 0.02,
+    bodyClearcoat: 0.05,
+    bodyClearcoatRoughness: 0.55,
+    bodyEnvIntensity: 0.58,
+    stickerRoughness: 0.88,
+    stickerMetalness: 0.0,
+    stickerClearcoat: 0.0,
+    stickerClearcoatRoughness: 0.65,
+    stickerEnvIntensity: 0.14,
+  },
+  metal: {
+    label: '阳极金属',
+    bevel: 0.075,
+    stickerFill: 0.86,
+    stickerCorner: 0.065,
+    bodyRoughness: 0.34,
+    bodyMetalness: 0.72,
+    bodyClearcoat: 0.30,
+    bodyClearcoatRoughness: 0.26,
+    bodyEnvIntensity: 1.05,
+    stickerRoughness: 0.56,
+    stickerMetalness: 0.14,
+    stickerClearcoat: 0.0,
+    stickerClearcoatRoughness: 0.40,
+    stickerEnvIntensity: 0.28,
+  },
+  crystal: {
+    label: '冰瓷润玉',
+    bevel: 0.108,
+    stickerFill: 0.90,
+    stickerCorner: 0.09,
+    bodyRoughness: 0.30,
+    bodyMetalness: 0.0,
+    bodyClearcoat: 0.55,
+    bodyClearcoatRoughness: 0.18,
+    bodyEnvIntensity: 0.92,
+    stickerRoughness: 0.58,
+    stickerMetalness: 0.0,
+    stickerClearcoat: 0.08,
+    stickerClearcoatRoughness: 0.38,
+    stickerEnvIntensity: 0.24,
+  },
 };
+
+function createStickerGeometry(half: number, cornerFrac: number): THREE.ExtrudeGeometry {
+  const bevelSize = 0.004;
+  const s = Math.max(0.05, half - bevelSize);
+  const r = Math.min(s * 0.4, half * 2 * cornerFrac);
+  const shape = new THREE.Shape();
+  shape.moveTo(-s + r, -s);
+  shape.lineTo(s - r, -s);
+  shape.quadraticCurveTo(s, -s, s, -s + r);
+  shape.lineTo(s, s - r);
+  shape.quadraticCurveTo(s, s, s - r, s);
+  shape.lineTo(-s + r, s);
+  shape.quadraticCurveTo(-s, s, -s, s - r);
+  shape.lineTo(-s, -s + r);
+  shape.quadraticCurveTo(-s, -s, -s + r, -s);
+  return new THREE.ExtrudeGeometry(shape, {
+    depth: 0.008,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+}
+
+function createSoftShadowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(128, 128, 12, 128, 128, 124);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.56)');
+  grad.addColorStop(0.55, 'rgba(2, 6, 16, 0.24)');
+  grad.addColorStop(1, 'rgba(2, 6, 16, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 const LOCAL_FACES: { key: FaceKey; normal: Vec3; uAxis: Vec3; vAxis: Vec3; corners: [Vec3, Vec3, Vec3, Vec3] }[] = [
   { key: 'px', normal: { x: 1, y: 0, z: 0 }, uAxis: { x: 0, y: 0, z: -1 }, vAxis: { x: 0, y: 1, z: 0 }, corners: [{ x: 0.5, y: -0.5, z: 0.5 }, { x: 0.5, y: -0.5, z: -0.5 }, { x: 0.5, y: 0.5, z: -0.5 }, { x: 0.5, y: 0.5, z: 0.5 }] },
@@ -322,33 +456,25 @@ function parseFormulaString(formula: string, size: number): RubiksMove[] {
   return out;
 }
 
-function shadeHex(hex: string, factor: number, spec: number): string {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.min(255, Math.round(((n >> 16) & 255) * factor + spec * 255));
-  const g = Math.min(255, Math.round(((n >> 8) & 255) * factor + spec * 255));
-  const b = Math.min(255, Math.round((n & 255) * factor + spec * 255));
-  return `rgb(${r},${g},${b})`;
-}
-
-function pointInPoly(px: number, py: number, pts: { x: number; y: number }[]): boolean {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const xi = pts[i].x, yi = pts[i].y;
-    const xj = pts[j].x, yj = pts[j].y;
-    if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi)) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
 interface HitFace {
   cubelet: Cubelet;
   faceKey: FaceKey;
   worldNormal: Vec3;
   worldU: Vec3;
   worldV: Vec3;
-  screenCenter: { x: number; y: number };
+  faceCenter: Vec3;
+}
+
+function hasFaceSticker(cb: Cubelet, size: number, faceKey: FaceKey): boolean {
+  const [hx, hy, hz] = cb.home;
+  return (
+    (faceKey === 'px' && hx === size - 1) ||
+    (faceKey === 'nx' && hx === 0) ||
+    (faceKey === 'py' && hy === size - 1) ||
+    (faceKey === 'ny' && hy === 0) ||
+    (faceKey === 'pz' && hz === size - 1) ||
+    (faceKey === 'nz' && hz === 0)
+  );
 }
 
 const PRESET_FORMULAS: { name: string; expr: string; desc: string }[] = [
@@ -360,8 +486,8 @@ const PRESET_FORMULAS: { name: string; expr: string; desc: string }[] = [
 
 export default function RubiksLab() {
   const [size, setSize] = useState<number>(3);
-  const [palette, setPalette] = useState<PaletteKey>('classic');
-  const [material, setMaterial] = useState<MaterialKey>('glossy');
+  const [palette, setPalette] = useState<PaletteKey>('obsidian');
+  const [material, setMaterial] = useState<MaterialKey>('metal');
   const [cubelets, setCubelets] = useState<Cubelet[]>(() => createCubelets(3));
   const [history, setHistory] = useState<RubiksMove[]>([]);
   const [moveCount, setMoveCount] = useState(0);
@@ -382,15 +508,39 @@ export default function RubiksLab() {
   // 相机球坐标与缩放
   const camRef = useRef({ yaw: -0.68, pitch: 0.52, distance: 7.5 });
   // 当前正在播放的转层动画与队列
-  const activeAnimRef = useRef<{ move: RubiksMove; angle: number; target: number; isSolver: boolean; isUndo: boolean } | null>(null);
+  const activeAnimRef = useRef<{
+    move: RubiksMove;
+    angle: number;
+    target: number;
+    isSolver: boolean;
+    isUndo: boolean;
+    dragging?: boolean;
+    quarterSteps?: number;
+  } | null>(null);
   const queueRef = useRef<{ move: RubiksMove; isSolver?: boolean; isUndo?: boolean }[]>([]);
   const solverPausedRef = useRef(solverPaused);
   solverPausedRef.current = solverPaused;
   const solveSpeedRef = useRef(solveSpeed);
   solveSpeedRef.current = solveSpeed;
 
-  // 最近一帧绘制出的可见贴纸面，用于高精度鼠标拾取与拖拽转层
-  const hitFacesRef = useRef<HitFace[]>([]);
+  // Three.js 场景上下文引用，用于无刷新材质切换、射线拾取与切向拖拽投影
+  const threeCtxRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    cubeGroups: Map<string, THREE.Group>;
+    solidMeshes: THREE.Mesh[];
+    gapMeshes: THREE.Mesh[];
+    bodyMeshes: THREE.Mesh[];
+    stickerMeshes: THREE.Mesh[];
+    bodyMat: THREE.MeshPhysicalMaterial;
+    stickerMats: Record<FaceKey, THREE.MeshPhysicalMaterial>;
+    bodyGeo: THREE.BufferGeometry;
+    stickerGeo: THREE.BufferGeometry;
+  } | null>(null);
+  const paletteRef = useRef(palette);
+  paletteRef.current = palette;
+  const materialRef = useRef(material);
+  materialRef.current = material;
   const dragStateRef = useRef<{
     type: 'orbit' | 'sticker';
     startX: number;
@@ -399,6 +549,13 @@ export default function RubiksLab() {
     lastY: number;
     moved: boolean;
     hit?: HitFace;
+    locked?: {
+      axis: Axis;
+      layer: number;
+      axisPxX: number;
+      axisPxY: number;
+      denomSq: number;
+    };
   } | null>(null);
 
   const solved = useMemo(() => isCubeSolved(cubelets, size), [cubelets, size]);
@@ -432,7 +589,7 @@ export default function RubiksLab() {
     setMoveCount(0);
     setTimerRunning(false);
     setElapsedMs(0);
-    camRef.current.distance = nextSize * 2.35 + 0.8;
+    camRef.current.distance = nextSize === 1 ? 2.65 : nextSize * 2.35 + 0.8;
   }, [size]);
 
   const changeSize = (nextSize: number) => {
@@ -554,13 +711,147 @@ export default function RubiksLab() {
     setSolverStatus(prev => prev ? { ...prev, current: prev.current + 1, moveLabel: next.move.label } : null);
   }, []);
 
-  // 主 3D 渲染与动画循环
+  // 主 3D WebGL 场景初始化与动画循环（按阶数重建魔方实体群组，材质/配色无刷新热更新）
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
 
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.94;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+
+    // 柔化棚拍环境反射，仅保留壳体倒角边缘轻度轮廓反光
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.06);
+    scene.environment = envRT.texture;
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.34);
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.92);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.85);
+    keyLight.position.set(4.5, 8.0, 5.2);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.38);
+    fillLight.position.set(-5.5, -2.5, 4.0);
+    const rimLight = new THREE.DirectionalLight(0xfef3c7, 0.24);
+    rimLight.position.set(2.0, 4.2, -6.5);
+    scene.add(ambient, hemi, keyLight, fillLight, rimLight);
+
+    // 底部柔和展示阴影圆盘
+    const shadowTex = createSoftShadowTexture();
+    const shadowGeo = new THREE.PlaneGeometry(1, 1);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.9,
+    });
+    const shadowDisk = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowDisk.rotation.x = -Math.PI / 2;
+    shadowDisk.position.set(0, -(size * 0.5 + 0.34), 0);
+    const shadowSpan = size * 1.95;
+    shadowDisk.scale.set(shadowSpan * 1.25, shadowSpan, 1);
+    scene.add(shadowDisk);
+
+    const initPal = PALETTES[paletteRef.current];
+    const initMat = MATERIALS[materialRef.current];
+    const segs = size <= 3 ? 8 : 5;
+    const flatHalf = 0.488 - initMat.bevel;
+    const stFill = paletteRef.current === 'stickerless' ? Math.min(0.97, initMat.stickerFill + 0.06) : initMat.stickerFill;
+
+    const bodyGeo: THREE.BufferGeometry = new RoundedBoxGeometry(0.976, 0.976, 0.976, segs, initMat.bevel);
+    const stickerGeo: THREE.BufferGeometry = createStickerGeometry(flatHalf * stFill, initMat.stickerCorner);
+    const gapGeo = new THREE.PlaneGeometry(1.02, 1.02);
+
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: initPal.body,
+      roughness: initMat.bodyRoughness,
+      metalness: initMat.bodyMetalness,
+      clearcoat: initMat.bodyClearcoat,
+      clearcoatRoughness: initMat.bodyClearcoatRoughness,
+      envMapIntensity: initMat.bodyEnvIntensity,
+    });
+    const stickerMats = {} as Record<FaceKey, THREE.MeshPhysicalMaterial>;
+    for (const lf of LOCAL_FACES) {
+      stickerMats[lf.key] = new THREE.MeshPhysicalMaterial({
+        color: initPal.faces[lf.key],
+        roughness: initMat.stickerRoughness,
+        metalness: initMat.stickerMetalness,
+        clearcoat: initMat.stickerClearcoat,
+        clearcoatRoughness: initMat.stickerClearcoatRoughness,
+        envMapIntensity: initMat.stickerEnvIntensity,
+      });
+    }
+    const gapMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+
+    const cubeGroups = new Map<string, THREE.Group>();
+    const solidMeshes: THREE.Mesh[] = [];
+    const gapMeshes: THREE.Mesh[] = [];
+    const bodyMeshes: THREE.Mesh[] = [];
+    const stickerMeshes: THREE.Mesh[] = [];
+    const zPos = new THREE.Vector3(0, 0, 1);
+
+    for (const cb of cubeletsRef.current) {
+      const grp = new THREE.Group();
+      grp.position.set(cb.pos.x, cb.pos.y, cb.pos.z);
+      grp.quaternion.set(cb.rot.x, cb.rot.y, cb.rot.z, cb.rot.w);
+
+      const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+      bodyMesh.userData = { cubeletId: cb.id, isBody: true };
+      grp.add(bodyMesh);
+      solidMeshes.push(bodyMesh);
+      bodyMeshes.push(bodyMesh);
+
+      for (const lf of LOCAL_FACES) {
+        if (!hasFaceSticker(cb, size, lf.key)) continue;
+        const nVec = new THREE.Vector3(lf.normal.x, lf.normal.y, lf.normal.z);
+        const stMesh = new THREE.Mesh(stickerGeo, stickerMats[lf.key]);
+        stMesh.position.copy(nVec).multiplyScalar(0.485);
+        stMesh.quaternion.setFromUnitVectors(zPos, nVec);
+        stMesh.userData = { cubeletId: cb.id, faceKey: lf.key };
+        grp.add(stMesh);
+        solidMeshes.push(stMesh);
+        stickerMeshes.push(stMesh);
+
+        const gMesh = new THREE.Mesh(gapGeo, gapMat);
+        gMesh.layers.set(1);
+        gMesh.position.copy(nVec).multiplyScalar(0.489);
+        gMesh.quaternion.setFromUnitVectors(zPos, nVec);
+        gMesh.userData = { cubeletId: cb.id, faceKey: lf.key };
+        grp.add(gMesh);
+        gapMeshes.push(gMesh);
+      }
+
+      scene.add(grp);
+      cubeGroups.set(cb.id, grp);
+    }
+
+    threeCtxRef.current = {
+      scene,
+      camera,
+      cubeGroups,
+      solidMeshes,
+      gapMeshes,
+      bodyMeshes,
+      stickerMeshes,
+      bodyMat,
+      stickerMats,
+      bodyGeo,
+      stickerGeo,
+    };
+
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
     let rafId = 0;
     let lastTime = performance.now();
 
@@ -588,23 +879,57 @@ export default function RubiksLab() {
 
       if (activeAnimRef.current) {
         const anim = activeAnimRef.current;
-        const speed = (anim.isSolver ? 7.5 * solveSpeedRef.current : 10.5);
-        const step = anim.move.dir * speed * dt;
-        if (Math.abs(anim.angle + step) >= Math.abs(anim.target)) {
-          const updated = applyMoveToCubelets(cubeletsRef.current, size, anim.move);
-          cubeletsRef.current = updated;
-          setCubelets(updated);
-          if (!anim.isUndo && !anim.isSolver) {
-            setHistory(prev => [...prev, anim.move]);
+        if (!anim.dragging) {
+          if (anim.quarterSteps !== undefined) {
+            const snapSpeed = 14;
+            const diff = anim.target - anim.angle;
+            const step = snapSpeed * dt;
+            if (Math.abs(diff) <= step) {
+              const steps = anim.quarterSteps;
+              if (steps !== 0) {
+                const count = Math.abs(steps);
+                const dir: 1 | -1 = steps > 0 ? 1 : -1;
+                const layer = anim.move.layers[0];
+                const stepMove: RubiksMove = {
+                  axis: anim.move.axis,
+                  layers: [layer],
+                  dir,
+                  label: formatMoveLabel(anim.move.axis, layer, size, dir),
+                };
+                let updated = cubeletsRef.current;
+                for (let i = 0; i < count; i++) {
+                  updated = applyMoveToCubelets(updated, size, stepMove);
+                }
+                cubeletsRef.current = updated;
+                setCubelets(updated);
+                const appended = Array.from({ length: count }, () => stepMove);
+                setHistory(prev => [...prev, ...appended]);
+                setMoveCount(c => c + count);
+              }
+              activeAnimRef.current = null;
+            } else {
+              anim.angle += Math.sign(diff) * step;
+            }
+          } else {
+            const speed = (anim.isSolver ? 7.5 * solveSpeedRef.current : 10.5);
+            const step = anim.move.dir * speed * dt;
+            if (Math.abs(anim.angle + step) >= Math.abs(anim.target)) {
+              const updated = applyMoveToCubelets(cubeletsRef.current, size, anim.move);
+              cubeletsRef.current = updated;
+              setCubelets(updated);
+              if (!anim.isUndo && !anim.isSolver) {
+                setHistory(prev => [...prev, anim.move]);
+              }
+              setMoveCount(c => c + 1);
+              activeAnimRef.current = null;
+              if (queueRef.current.length === 0 && anim.isSolver) {
+                setSolverStatus(null);
+                setHistory([]);
+              }
+            } else {
+              anim.angle += step;
+            }
           }
-          setMoveCount(c => c + 1);
-          activeAnimRef.current = null;
-          if (queueRef.current.length === 0 && anim.isSolver) {
-            setSolverStatus(null);
-            setHistory([]);
-          }
-        } else {
-          anim.angle += step;
         }
       }
 
@@ -613,214 +938,256 @@ export default function RubiksLab() {
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(300, Math.floor(rect.width));
       const h = Math.max(260, Math.floor(rect.height));
-      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-        canvas.width = Math.floor(w * dpr);
-        canvas.height = Math.floor(h * dpr);
+      if (w !== lastW || h !== lastH || dpr !== lastDpr) {
+        lastW = w;
+        lastH = h;
+        lastDpr = dpr;
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(w, h, false);
+        camera.fov = w < h ? 46 : 38;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 背景绘制
-      const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
-      bgGrad.addColorStop(0, '#1c2433');
-      bgGrad.addColorStop(1, '#0b0f17');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, w, h);
-
-      // 相机矩阵
+      // 相机球坐标更新
       const { yaw, pitch, distance } = camRef.current;
-      const eye: Vec3 = {
-        x: distance * Math.cos(pitch) * Math.sin(yaw),
-        y: distance * Math.sin(pitch),
-        z: distance * Math.cos(pitch) * Math.cos(yaw),
-      };
-      const forward = vNorm(vScale(eye, -1));
-      const right = vNorm(vCross(forward, { x: 0, y: 1, z: 0 }));
-      const up = vCross(right, forward);
-      const fovScale = Math.min(w, h) * 0.88;
-      const lightDir = vNorm({ x: 0.45, y: 0.78, z: 0.42 });
+      camera.position.set(
+        distance * Math.cos(pitch) * Math.sin(yaw),
+        distance * Math.sin(pitch),
+        distance * Math.cos(pitch) * Math.cos(yaw),
+      );
+      camera.lookAt(0, 0, 0);
 
-      const project = (p: Vec3) => {
-        const rel = vSub(p, eye);
-        const cx = vDot(rel, right);
-        const cy = vDot(rel, up);
-        const cz = vDot(rel, forward);
-        const s = fovScale / Math.max(0.5, cz);
-        return { x: w * 0.5 + cx * s, y: h * 0.5 - cy * s, z: cz };
-      };
-
-      const pal = PALETTES[palette];
-      const mat = MATERIALS[material];
+      // 同步所有小方块位姿（含实时拖拽/旋转层动画）
       const anim = activeAnimRef.current;
       const animIdx = anim ? coordIdx(anim.move.axis) : 0;
       const animQ = anim ? qAxisAngle(axisVec(anim.move.axis), anim.angle) : null;
-
-      interface DrawQuad {
-        depth: number;
-        bodyPts: { x: number; y: number }[];
-        stickerPts: { x: number; y: number }[] | null;
-        bodyFill: string;
-        stickerFill: string;
-        hit?: HitFace;
-      }
-
-      const quads: DrawQuad[] = [];
-      const currentCubelets = cubeletsRef.current;
-
-      for (const cb of currentCubelets) {
+      for (const cb of cubeletsRef.current) {
+        const grp = cubeGroups.get(cb.id);
+        if (!grp) continue;
         const inAnim = !!(anim && animQ && anim.move.layers.includes(cb.coords[animIdx]));
         const worldPos = inAnim && animQ ? qRotVec(animQ, cb.pos) : cb.pos;
         const worldRot = inAnim && animQ ? qMul(animQ, cb.rot) : cb.rot;
-
-        for (const lf of LOCAL_FACES) {
-          const wn = qRotVec(worldRot, lf.normal);
-          const faceCenter = vAdd(worldPos, vScale(wn, 0.47));
-          const toEye = vNorm(vSub(eye, faceCenter));
-          // 背面剔除
-          if (vDot(wn, toEye) <= 0.02) continue;
-
-          // 判断该面是否为原初始外表面（有贴纸）
-          const [hx, hy, hz] = cb.home;
-          const hasSticker =
-            (lf.key === 'px' && hx === size - 1) ||
-            (lf.key === 'nx' && hx === 0) ||
-            (lf.key === 'py' && hy === size - 1) ||
-            (lf.key === 'ny' && hy === 0) ||
-            (lf.key === 'pz' && hz === size - 1) ||
-            (lf.key === 'nz' && hz === 0);
-
-          const ndotl = Math.max(0, vDot(wn, lightDir));
-          const halfVec = vNorm(vAdd(lightDir, toEye));
-          const spec = Math.pow(Math.max(0, vDot(wn, halfVec)), mat.shininess) * mat.specular;
-          const factor = mat.ambient + mat.diffuse * ndotl;
-
-          const bodyScale = 0.94;
-          const bodyPts = lf.corners.map(c => {
-            const p = vAdd(worldPos, qRotVec(worldRot, vScale(c, bodyScale)));
-            return project(p);
-          });
-          const avgZ = (bodyPts[0].z + bodyPts[1].z + bodyPts[2].z + bodyPts[3].z) * 0.25;
-
-          let stickerPts: { x: number; y: number }[] | null = null;
-          let hit: HitFace | undefined;
-          if (hasSticker) {
-            const stScale = 1 - mat.stickerInset * 2;
-            stickerPts = lf.corners.map(c => {
-              const localS: Vec3 = {
-                x: lf.normal.x !== 0 ? c.x * bodyScale + lf.normal.x * 0.008 : c.x * stScale,
-                y: lf.normal.y !== 0 ? c.y * bodyScale + lf.normal.y * 0.008 : c.y * stScale,
-                z: lf.normal.z !== 0 ? c.z * bodyScale + lf.normal.z * 0.008 : c.z * stScale,
-              };
-              return project(vAdd(worldPos, qRotVec(worldRot, localS)));
-            });
-            const centerProj = project(faceCenter);
-            hit = {
-              cubelet: cb,
-              faceKey: lf.key,
-              worldNormal: wn,
-              worldU: qRotVec(worldRot, lf.uAxis),
-              worldV: qRotVec(worldRot, lf.vAxis),
-              screenCenter: { x: centerProj.x, y: centerProj.y },
-            };
-          }
-
-          quads.push({
-            depth: avgZ,
-            bodyPts,
-            stickerPts,
-            bodyFill: shadeHex(pal.body, factor, spec * 0.45),
-            stickerFill: hasSticker ? shadeHex(pal.faces[lf.key], factor, spec) : '',
-            hit,
-          });
-        }
+        grp.position.set(worldPos.x, worldPos.y, worldPos.z);
+        grp.quaternion.set(worldRot.x, worldRot.y, worldRot.z, worldRot.w);
       }
 
-      // 画家算法由远及近排序
-      quads.sort((a, b) => b.depth - a.depth);
-      const nextHits: HitFace[] = [];
-
-      for (const q of quads) {
-        ctx.beginPath();
-        ctx.moveTo(q.bodyPts[0].x, q.bodyPts[0].y);
-        for (let i = 1; i < q.bodyPts.length; i++) ctx.lineTo(q.bodyPts[i].x, q.bodyPts[i].y);
-        ctx.closePath();
-        ctx.fillStyle = q.bodyFill;
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-
-        if (q.stickerPts && q.hit) {
-          ctx.beginPath();
-          ctx.moveTo(q.stickerPts[0].x, q.stickerPts[0].y);
-          for (let i = 1; i < q.stickerPts.length; i++) ctx.lineTo(q.stickerPts[i].x, q.stickerPts[i].y);
-          ctx.closePath();
-          ctx.fillStyle = q.stickerFill;
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(15,23,42,0.45)';
-          ctx.lineWidth = 0.9;
-          ctx.stroke();
-          nextHits.push(q.hit);
-        }
-      }
-
-      // 由近及远保存以便点击拾取最顶层贴纸
-      hitFacesRef.current = nextHits.reverse();
+      renderer.render(scene, camera);
       rafId = window.requestAnimationFrame(render);
     };
 
     rafId = window.requestAnimationFrame(render);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      const ctx3 = threeCtxRef.current;
+      threeCtxRef.current = null;
+      if (ctx3) {
+        ctx3.bodyGeo.dispose();
+        ctx3.stickerGeo.dispose();
+        ctx3.bodyMat.dispose();
+        for (const m of Object.values(ctx3.stickerMats)) m.dispose();
+      }
+      gapGeo.dispose();
+      gapMat.dispose();
+      shadowGeo.dispose();
+      shadowMat.dispose();
+      shadowTex.dispose();
+      envRT.dispose();
+      roomEnv.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+    };
+  }, [size]);
+
+  // 材质与配色无刷新热更新（切换材质/配色时保留当前魔方旋转与打乱状态）
+  useEffect(() => {
+    const ctx3 = threeCtxRef.current;
+    if (!ctx3) return;
+    const pal = PALETTES[palette];
+    const mat = MATERIALS[material];
+    const segs = size <= 3 ? 8 : 5;
+    const flatHalf = 0.488 - mat.bevel;
+    const stFill = palette === 'stickerless' ? Math.min(0.97, mat.stickerFill + 0.06) : mat.stickerFill;
+
+    const nextBodyGeo: THREE.BufferGeometry = new RoundedBoxGeometry(0.976, 0.976, 0.976, segs, mat.bevel);
+    const nextStickerGeo: THREE.BufferGeometry = createStickerGeometry(flatHalf * stFill, mat.stickerCorner);
+    const prevBodyGeo = ctx3.bodyGeo;
+    const prevStickerGeo = ctx3.stickerGeo;
+
+    for (const m of ctx3.bodyMeshes) m.geometry = nextBodyGeo;
+    for (const m of ctx3.stickerMeshes) m.geometry = nextStickerGeo;
+    ctx3.bodyGeo = nextBodyGeo;
+    ctx3.stickerGeo = nextStickerGeo;
+    prevBodyGeo.dispose();
+    prevStickerGeo.dispose();
+
+    ctx3.bodyMat.color.set(pal.body);
+    ctx3.bodyMat.roughness = mat.bodyRoughness;
+    ctx3.bodyMat.metalness = mat.bodyMetalness;
+    ctx3.bodyMat.clearcoat = mat.bodyClearcoat;
+    ctx3.bodyMat.clearcoatRoughness = mat.bodyClearcoatRoughness;
+    ctx3.bodyMat.envMapIntensity = mat.bodyEnvIntensity;
+    ctx3.bodyMat.needsUpdate = true;
+
+    for (const lf of LOCAL_FACES) {
+      const sm = ctx3.stickerMats[lf.key];
+      sm.color.set(pal.faces[lf.key]);
+      sm.roughness = mat.stickerRoughness;
+      sm.metalness = mat.stickerMetalness;
+      sm.clearcoat = mat.stickerClearcoat;
+      sm.clearcoatRoughness = mat.stickerClearcoatRoughness;
+      sm.envMapIntensity = mat.stickerEnvIntensity;
+      sm.needsUpdate = true;
+    }
   }, [size, palette, material]);
 
-  // 鼠标拾取与拖拽交互
+  // WebGL 射线拾取：先按 3D 实体壳体/贴纸精准命中，未命中再用无缝碰撞平面兜底块间缝隙
   const pickSticker = (clientX: number, clientY: number): HitFace | undefined => {
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
+    const ctx3 = threeCtxRef.current;
+    if (!canvas || !ctx3) return undefined;
     const rect = canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-    // 在距离贴纸中心合理半径内且最靠前的面片
-    const maxRadius = Math.max(18, Math.min(rect.width, rect.height) / (size * 2.5));
-    for (const h of hitFacesRef.current) {
-      if (Math.hypot(x - h.screenCenter.x, y - h.screenCenter.y) <= maxRadius) {
-        return h;
+    if (rect.width <= 0 || rect.height <= 0) return undefined;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+
+    ctx3.scene.updateMatrixWorld(true);
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, ctx3.camera);
+
+    const buildHit = (cubeletId: string, faceKey: FaceKey): HitFace | undefined => {
+      const cb = cubeletsRef.current.find(c => c.id === cubeletId);
+      const lf = LOCAL_FACES.find(f => f.key === faceKey);
+      if (!cb || !lf || !hasFaceSticker(cb, size, faceKey)) return undefined;
+      const worldNormal = qRotVec(cb.rot, lf.normal);
+      return {
+        cubelet: cb,
+        faceKey,
+        worldNormal,
+        worldU: qRotVec(cb.rot, lf.uAxis),
+        worldV: qRotVec(cb.rot, lf.vAxis),
+        faceCenter: vAdd(cb.pos, vScale(worldNormal, 0.488)),
+      };
+    };
+
+    raycaster.layers.set(0);
+    const solidHits = raycaster.intersectObjects(ctx3.solidMeshes, false);
+    for (const h of solidHits) {
+      const ud = h.object.userData as { cubeletId?: string; faceKey?: FaceKey; isBody?: boolean };
+      if (!ud.cubeletId) continue;
+      if (ud.faceKey) {
+        const res = buildHit(ud.cubeletId, ud.faceKey);
+        if (res) return res;
+      } else if (ud.isBody) {
+        const localPt = h.object.worldToLocal(h.point.clone());
+        const ax = Math.abs(localPt.x), ay = Math.abs(localPt.y), az = Math.abs(localPt.z);
+        let fk: FaceKey = 'pz';
+        if (ax >= ay && ax >= az) fk = localPt.x >= 0 ? 'px' : 'nx';
+        else if (ay >= ax && ay >= az) fk = localPt.y >= 0 ? 'py' : 'ny';
+        else fk = localPt.z >= 0 ? 'pz' : 'nz';
+        const res = buildHit(ud.cubeletId, fk);
+        if (res) return res;
+      }
+    }
+
+    raycaster.layers.set(1);
+    const gapHits = raycaster.intersectObjects(ctx3.gapMeshes, false);
+    for (const h of gapHits) {
+      const ud = h.object.userData as { cubeletId?: string; faceKey?: FaceKey };
+      if (ud.cubeletId && ud.faceKey) {
+        const res = buildHit(ud.cubeletId, ud.faceKey);
+        if (res) return res;
       }
     }
     return undefined;
   };
 
-  const triggerDragTurn = (hit: HitFace, dx: number, dy: number) => {
-    if (activeAnimRef.current || queueRef.current.length > 0) return;
-    const { yaw, pitch } = camRef.current;
-    const eye: Vec3 = {
-      x: Math.cos(pitch) * Math.sin(yaw),
-      y: Math.sin(pitch),
-      z: Math.cos(pitch) * Math.cos(yaw),
-    };
-    const forward = vNorm(vScale(eye, -1));
-    const right = vNorm(vCross(forward, { x: 0, y: 1, z: 0 }));
-    const up = vCross(right, forward);
+  const lockStickerDragAxis = (hit: HitFace, dx: number, dy: number) => {
+    const canvas = canvasRef.current;
+    const ctx3 = threeCtxRef.current;
+    if (!canvas || !ctx3) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(300, Math.floor(rect.width));
+    const h = Math.max(260, Math.floor(rect.height));
 
-    // 将鼠标屏幕位移映射到 3D 视平面切向量
-    const dragWorld = vNorm(vAdd(vScale(right, dx), vScale(up, -dy)));
-    // 旋转轴 = 贴纸法线 × 拖拽方向
-    const rotAxisWorld = vCross(hit.worldNormal, dragWorld);
-    const ax = Math.abs(rotAxisWorld.x), ay = Math.abs(rotAxisWorld.y), az = Math.abs(rotAxisWorld.z);
-    let axis: Axis = 'x';
-    let sign = 1;
-    if (ax >= ay && ax >= az) {
-      axis = 'x';
-      sign = rotAxisWorld.x >= 0 ? 1 : -1;
-    } else if (ay >= ax && ay >= az) {
-      axis = 'y';
-      sign = rotAxisWorld.y >= 0 ? 1 : -1;
+    const { camera } = ctx3;
+    camera.updateMatrixWorld(true);
+    const projectScreen = (p: Vec3) => {
+      const v = new THREE.Vector3(p.x, p.y, p.z).project(camera);
+      return { x: (v.x + 1) * 0.5 * w, y: (1 - v.y) * 0.5 * h };
+    };
+
+    const wn = hit.worldNormal;
+    const anx = Math.abs(wn.x), any = Math.abs(wn.y), anz = Math.abs(wn.z);
+    let normal: Vec3;
+    let t1: Vec3;
+    let t2: Vec3;
+    if (anx >= any && anx >= anz) {
+      normal = { x: wn.x >= 0 ? 1 : -1, y: 0, z: 0 };
+      t1 = { x: 0, y: 1, z: 0 };
+      t2 = { x: 0, y: 0, z: 1 };
+    } else if (any >= anx && any >= anz) {
+      normal = { x: 0, y: wn.y >= 0 ? 1 : -1, z: 0 };
+      t1 = { x: 1, y: 0, z: 0 };
+      t2 = { x: 0, y: 0, z: 1 };
     } else {
-      axis = 'z';
-      sign = rotAxisWorld.z >= 0 ? 1 : -1;
+      normal = { x: 0, y: 0, z: wn.z >= 0 ? 1 : -1 };
+      t1 = { x: 1, y: 0, z: 0 };
+      t2 = { x: 0, y: 1, z: 0 };
     }
-    const dir: 1 | -1 = sign >= 0 ? 1 : -1;
+
+    const p0 = projectScreen(hit.faceCenter);
+    const p1 = projectScreen(vAdd(hit.faceCenter, vScale(t1, 0.5)));
+    const p2 = projectScreen(vAdd(hit.faceCenter, vScale(t2, 0.5)));
+    const norm2D = (vx: number, vy: number) => {
+      const len = Math.hypot(vx, vy) || 1;
+      return { x: vx / len, y: vy / len };
+    };
+    const e1 = norm2D(p1.x - p0.x, p1.y - p0.y);
+    const e2 = norm2D(p2.x - p0.x, p2.y - p0.y);
+
+    // 在斜交屏幕基 [e1, e2] 上分解鼠标位移，避免扁平透视面轴向跳变
+    const det = e1.x * e2.y - e1.y * e2.x;
+    let c1: number;
+    let c2: number;
+    if (Math.abs(det) > 0.05) {
+      c1 = (dx * e2.y - dy * e2.x) / det;
+      c2 = (e1.x * dy - e1.y * dx) / det;
+    } else {
+      c1 = dx * e1.x + dy * e1.y;
+      c2 = dx * e2.x + dy * e2.y;
+    }
+
+    const baseTangent = Math.abs(c1) >= Math.abs(c2) ? t1 : t2;
+    const rawAxis = vCross(normal, baseTangent);
+    let axis: Axis = 'x';
+    if (Math.abs(rawAxis.y) > 0.5) axis = 'y';
+    else if (Math.abs(rawAxis.z) > 0.5) axis = 'z';
+
+    // 计算绕 +1 弧度正方向旋转时，贴纸中心在屏幕上的位移速率（像素/弧度）
+    const eps = 0.05;
+    const pRot = projectScreen(qRotVec(qAxisAngle(axisVec(axis), eps), hit.faceCenter));
+    const axisPxX = (pRot.x - p0.x) / eps;
+    const axisPxY = (pRot.y - p0.y) / eps;
+    const denomSq = Math.max(3600, axisPxX * axisPxX + axisPxY * axisPxY);
     const layer = hit.cubelet.coords[coordIdx(axis)];
-    enqueueMoves([{ axis, layers: [layer], dir, label: formatMoveLabel(axis, layer, size, dir) }]);
+    return { axis, layer, axisPxX, axisPxY, denomSq };
+  };
+
+  const finishLiveDrag = () => {
+    const anim = activeAnimRef.current;
+    if (!anim || !anim.dragging) return;
+    const angle = anim.angle;
+    let steps = Math.round(angle / (Math.PI / 2));
+    if (steps === 0 && Math.abs(angle) >= 0.24) {
+      steps = angle > 0 ? 1 : -1;
+    }
+    steps = Math.max(-2, Math.min(2, steps));
+    anim.dragging = false;
+    anim.quarterSteps = steps;
+    anim.target = steps * (Math.PI / 2);
   };
 
   const triggerClickFaceTurn = (hit: HitFace, reverse: boolean) => {
@@ -842,11 +1209,11 @@ export default function RubiksLab() {
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
       {/* 左侧 3D 视口 */}
-      <div className="relative flex min-h-[480px] flex-col overflow-hidden rounded-xl border border-line bg-[#0b0f17] select-none">
+      <div className="relative flex min-h-[540px] flex-col overflow-hidden rounded-xl border border-line bg-[radial-gradient(circle_at_48%_40%,#20293a_0%,#121824_55%,#090d14_100%)] select-none sm:min-h-[clamp(620px,76vh,860px)]">
         <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/40 px-4 py-2.5 backdrop-blur">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-white">阶数</span>
-            {[2, 3, 4, 5, 6].map(n => (
+            {[1, 2, 3, 4, 5, 6].map(n => (
               <button
                 key={n}
                 onClick={() => changeSize(n)}
@@ -880,10 +1247,11 @@ export default function RubiksLab() {
 
         <canvas
           ref={canvasRef}
-          className="h-[460px] w-full flex-1 cursor-grab active:cursor-grabbing"
+          className="h-[500px] w-full flex-1 cursor-grab touch-none active:cursor-grabbing sm:h-[clamp(580px,72vh,820px)]"
           onPointerDown={e => {
             e.currentTarget.setPointerCapture(e.pointerId);
-            const hit = pickSticker(e.clientX, e.clientY);
+            const canPick = !activeAnimRef.current && queueRef.current.length === 0;
+            const hit = canPick ? pickSticker(e.clientX, e.clientY) : undefined;
             dragStateRef.current = {
               type: hit ? 'sticker' : 'orbit',
               startX: e.clientX,
@@ -900,9 +1268,24 @@ export default function RubiksLab() {
             const totalDx = e.clientX - st.startX;
             const totalDy = e.clientY - st.startY;
             if (st.type === 'sticker' && st.hit) {
-              if (!st.moved && Math.hypot(totalDx, totalDy) >= 14) {
-                st.moved = true;
-                triggerDragTurn(st.hit, totalDx, totalDy);
+              if (!st.locked && Math.hypot(totalDx, totalDy) >= 6 && !activeAnimRef.current && queueRef.current.length === 0) {
+                const locked = lockStickerDragAxis(st.hit, totalDx, totalDy);
+                if (locked) {
+                  st.locked = locked;
+                  st.moved = true;
+                  activeAnimRef.current = {
+                    move: { axis: locked.axis, layers: [locked.layer], dir: 1, label: '' },
+                    angle: 0,
+                    target: 0,
+                    isSolver: false,
+                    isUndo: false,
+                    dragging: true,
+                  };
+                }
+              }
+              if (st.locked && activeAnimRef.current?.dragging) {
+                const rawAngle = (totalDx * st.locked.axisPxX + totalDy * st.locked.axisPxY) / st.locked.denomSq;
+                activeAnimRef.current.angle = Math.max(-Math.PI, Math.min(Math.PI, rawAngle));
               }
             } else {
               const dx = e.clientX - st.lastX;
@@ -917,13 +1300,22 @@ export default function RubiksLab() {
           onPointerUp={e => {
             const st = dragStateRef.current;
             dragStateRef.current = null;
-            if (st && st.type === 'sticker' && !st.moved && st.hit) {
+            if (st?.locked) {
+              finishLiveDrag();
+            } else if (st && st.type === 'sticker' && !st.moved && st.hit) {
               triggerClickFaceTurn(st.hit, e.shiftKey || e.button === 2);
             }
           }}
+          onPointerCancel={() => {
+            const st = dragStateRef.current;
+            dragStateRef.current = null;
+            if (st?.locked) finishLiveDrag();
+          }}
           onWheel={e => {
             e.preventDefault();
-            camRef.current.distance = Math.max(size * 1.4, Math.min(size * 4.2, camRef.current.distance + e.deltaY * 0.005));
+            const minD = size === 1 ? 1.55 : size * 1.4;
+            const maxD = size === 1 ? 4.8 : size * 4.2;
+            camRef.current.distance = Math.max(minD, Math.min(maxD, camRef.current.distance + e.deltaY * 0.005));
           }}
         />
 
@@ -955,7 +1347,7 @@ export default function RubiksLab() {
               disabled={solved || solving || !!solverStatus}
               onClick={startSmartSolve}
             >
-              {solving ? "求解中…" : "智能解算复原"}
+              {size === 1 ? '1×1 单块设计' : solving ? '求解中…' : '智能解算复原'}
             </button>
             <button
               className="rounded-md border border-line px-3 py-1.5 text-sm hover:border-primary disabled:opacity-40"
@@ -1073,7 +1465,7 @@ export default function RubiksLab() {
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-3 gap-1.5 text-xs">
+          <div className="grid grid-cols-2 gap-1.5 text-xs">
             {(Object.keys(MATERIALS) as MaterialKey[]).map(k => (
               <button
                 key={k}
