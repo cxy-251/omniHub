@@ -8,6 +8,7 @@
         <file>qml/GamesView.qml</file>
         <file>qml/SC2Panel.qml</file>
         <file>qml/SC2AfterGame.qml</file>
+        <file>qml/BTD6Panel.qml</file>
         <file>qml/TouchControls.qml</file>
         <file>qml/LibraryView.qml</file>
         <file>qml/SettingsView.qml</file>

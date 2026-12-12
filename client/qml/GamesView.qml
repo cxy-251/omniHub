@@ -263,11 +263,31 @@ Item {
                 visible: active
                 sourceComponent: Component { SC2Panel { request: view.request; game: view.selected; onReplaysRequested: view.replaysRequested(); onFavoriteToggled: view.toggleFavorite(view.selected) } }
             }
+            // 气球塔防 6：Mod 控制面板
+            Loader {
+                Layout.preferredWidth: Math.min(400, Math.round(view.width * 0.42))
+                Layout.fillHeight: true
+                active: !!(view.selected && view.selected.kind === "btd6")
+                visible: active
+                sourceComponent: Component {
+                    BTD6Panel {
+                        request: view.request
+                        game: view.selected
+                        busy: view.busy
+                        active: view.active
+                        displayTitle: view.selected ? view.displayName(view.selected) : ""
+                        playTimeText: view.selected ? view.playTime(view.selected.play_time_sec) : ""
+                        onFavoriteToggled: view.toggleFavorite(view.selected)
+                        onLaunchRequested: view.launch(view.selected)
+                        onStopRequested: view.stop()
+                    }
+                }
+            }
             // 详情
             Rectangle {
                 Layout.preferredWidth: 280
                 Layout.fillHeight: true
-                visible: !!view.selected && view.selected.kind !== "sc2"
+                visible: !!view.selected && view.selected.kind !== "sc2" && view.selected.kind !== "btd6"
                 radius: 6
                 color: "#161b22"; border.color: "#30363d"
                 ColumnLayout {

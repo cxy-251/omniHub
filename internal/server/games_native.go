@@ -87,7 +87,11 @@ func (r *Router) handleGameList(w http.ResponseWriter, req *http.Request) {
 					continue
 				}
 				seen[e.ID] = true
-				out = append(out, gameEntry{Entry: e})
+				entry := gameEntry{Entry: e}
+				if category == "steam" && isBTD6Dir(filepath.Join(dir, e.Folder)) {
+					entry.Kind = "btd6"
+				}
+				out = append(out, entry)
 			}
 		}
 	}
