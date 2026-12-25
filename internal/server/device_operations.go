@@ -30,6 +30,8 @@ type deviceInput struct {
 	Device        string   `json:"device"`
 	TargetRoot    string   `json:"target_root"`
 	LibraryID     string   `json:"library_id"`
+	Category      string   `json:"category"`
+	Mode          string   `json:"mode"`
 	All           bool     `json:"all"`
 	Selection     []string `json:"selection"`
 	ReserveGiB    int64    `json:"reserve_gib"`
@@ -81,15 +83,60 @@ func viewPlan(p *phoneops.MangaPlan) *planView {
 	return &planView{ID: p.ID, Device: p.Device, Source: p.SourceName, Target: p.Target, Count: len(p.Files), Done: done, Total: p.Total, Needed: needed, Free: p.Free, Reserve: p.Reserve, RemoveSource: p.RemoveSource}
 }
 
+type mediaPlanView struct {
+	ID            string `json:"id"`
+	Device        string `json:"device"`
+	Category      string `json:"category"`
+	CategoryLabel string `json:"category_label"`
+	Source        string `json:"source"`
+	Target        string `json:"target"`
+	Count         int    `json:"count"`
+	Done          int    `json:"done"`
+	Total         int64  `json:"total"`
+	Needed        int64  `json:"needed"`
+	Free          int64  `json:"free"`
+	Reserve       int64  `json:"reserve"`
+	RemoveSource  bool   `json:"remove_source"`
+}
+
+func viewTransferPlan(p *phoneops.TransferPlan) *mediaPlanView {
+	done := 0
+	for _, f := range p.Files {
+		if f.Complete && (!p.RemoveSource || f.Recycled) {
+			done++
+		}
+	}
+	needed := p.Needed
+	if done == len(p.Files) {
+		needed = 0
+	}
+	return &mediaPlanView{
+		ID:            p.ID,
+		Device:        p.Device,
+		Category:      p.Category,
+		CategoryLabel: p.CategoryLabel,
+		Source:        p.SourceName,
+		Target:        p.Target,
+		Count:         len(p.Files),
+		Done:          done,
+		Total:         p.Total,
+		Needed:        needed,
+		Free:          p.Free,
+		Reserve:       p.Reserve,
+		RemoveSource:  p.RemoveSource,
+	}
+}
+
 type deviceStatus struct {
-	Running  bool              `json:"running"`
-	Kind     string            `json:"kind"`
-	Message  string            `json:"message"`
-	Error    string            `json:"error"`
-	Progress phoneops.Progress `json:"progress"`
-	Logs     []string          `json:"logs"`
-	Plan     *planView         `json:"plan"`
-	Probe    *deviceProbe      `json:"probe"`
+	Running   bool              `json:"running"`
+	Kind      string            `json:"kind"`
+	Message   string            `json:"message"`
+	Error     string            `json:"error"`
+	Progress  phoneops.Progress `json:"progress"`
+	Logs      []string          `json:"logs"`
+	Plan      *planView         `json:"plan"`
+	MediaPlan *mediaPlanView    `json:"media_plan"`
+	Probe     *deviceProbe      `json:"probe"`
 }
 type deviceOperations struct {
 	mu     sync.Mutex
@@ -101,9 +148,15 @@ type deviceOperations struct {
 
 func newDeviceOperations(dir string) *deviceOperations {
 	d := &deviceOperations{dir: dir, status: deviceStatus{Logs: []string{}}}
+	if p, err := d.readTransferPlan(); err == nil {
+		d.status.MediaPlan = viewTransferPlan(p)
+		d.status.Message = fmt.Sprintf("发现上次%s迁移计划，连接 USB 后可继续；已完成文件会校验后跳过", p.CategoryLabel)
+	}
 	if p, err := d.readPlan(); err == nil {
 		d.status.Plan = viewPlan(p)
-		d.status.Message = "发现上次漫画计划，连接 USB 后可继续；已完成文件会校验后跳过"
+		if d.status.Message == "" {
+			d.status.Message = "发现上次漫画计划，连接 USB 后可继续；已完成文件会校验后跳过"
+		}
 	}
 	return d
 }
@@ -136,24 +189,38 @@ func (d *deviceOperations) close() {
 	}
 }
 func (d *deviceOperations) readPlan() (*phoneops.MangaPlan, error) {
-	f, err := os.Open(filepath.Join(d.dir, "manga-plan.json"))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	var p phoneops.MangaPlan
-	err = json.NewDecoder(http.MaxBytesReader(nil, f, 32<<20)).Decode(&p)
+	err := readJSONFile(filepath.Join(d.dir, "manga-plan.json"), &p)
 	return &p, err
 }
 func (d *deviceOperations) savePlan(p *phoneops.MangaPlan) error {
-	if err := os.MkdirAll(d.dir, 0700); err != nil {
-		return err
-	}
-	data, err := json.Marshal(p)
+	return writeJSONAtomic(d.dir, "manga-plan.json", p)
+}
+func (d *deviceOperations) readTransferPlan() (*phoneops.TransferPlan, error) {
+	var p phoneops.TransferPlan
+	err := readJSONFile(filepath.Join(d.dir, "transfer-plan.json"), &p)
+	return &p, err
+}
+func (d *deviceOperations) saveTransferPlan(p *phoneops.TransferPlan) error {
+	return writeJSONAtomic(d.dir, "transfer-plan.json", p)
+}
+func readJSONFile(path string, out any) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(d.dir, ".plan-")
+	defer f.Close()
+	return json.NewDecoder(http.MaxBytesReader(nil, f, 32<<20)).Decode(out)
+}
+func writeJSONAtomic(dir, filename string, val any) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".plan-")
 	if err != nil {
 		return err
 	}
@@ -170,7 +237,7 @@ func (d *deviceOperations) savePlan(p *phoneops.MangaPlan) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, filepath.Join(d.dir, "manga-plan.json"))
+	return os.Rename(name, filepath.Join(dir, filename))
 }
 func (r *Router) startDeviceJob(kind string, fn func(context.Context) error) bool {
 	d := r.deviceOps
@@ -198,8 +265,8 @@ func (r *Router) startDeviceJob(kind string, fn func(context.Context) error) boo
 			if errors.Is(err, context.Canceled) {
 				if kind == "deploy" {
 					d.note("部署任务已取消，本机构建已停止")
-				} else if strings.HasPrefix(kind, "manga/") {
-					d.note("已暂停；漫画断点保留，可继续传输")
+				} else if strings.HasPrefix(kind, "manga/") || strings.HasPrefix(kind, "media/") {
+					d.note("已暂停；迁移断点保留，可继续传输")
 				} else {
 					d.note("已停止检查")
 				}
@@ -242,6 +309,22 @@ func (r *Router) standardSource(id string, remove bool) (string, string, error) 
 		}
 	}
 	return "", "", errors.New("请选择在线资源库")
+}
+func (r *Router) categorySource(id, category string, remove bool) (string, string, phoneops.CategorySpec, error) {
+	spec, ok := phoneops.CategoryByID(category)
+	if !ok {
+		return "", "", phoneops.CategorySpec{}, fmt.Errorf("不支持的资源类型：%s", category)
+	}
+	for _, lib := range r.libMgr.ListLibraries() {
+		if lib.ID == id && lib.IsOnline {
+			if remove && lib.ReadOnly {
+				return "", "", spec, errors.New("只读资源库不能回收来源文件")
+			}
+			p, err := r.libMgr.ResolveCategoryPath(id+":"+spec.RelDir, spec.RelDir)
+			return p, lib.Name, spec, err
+		}
+	}
+	return "", "", spec, errors.New("请选择在线资源库")
 }
 
 // All device mutation endpoints require native-local authentication and an administrator.
@@ -289,7 +372,7 @@ func (r *Router) handleDeviceOperations(w http.ResponseWriter, req *http.Request
 					}
 				}
 			}
-			writeJSON(w, 200, map[string]any{"devices": devices, "error": message, "adb": r.phoneADB != "", "ssh": ssh != "", "default_root": path.Dir(path.Dir(r.phoneDir)), "default_key": key, "default_manga_library": defaultLibrary, "libraries": libraries, "host_version": buildinfo.Description(), "default_project": phoneops.DefaultProject(), "build_tools": phoneops.BuildTools()})
+			writeJSON(w, 200, map[string]any{"devices": devices, "error": message, "adb": r.phoneADB != "", "ssh": ssh != "", "default_root": path.Dir(path.Dir(r.phoneDir)), "default_key": key, "default_manga_library": defaultLibrary, "libraries": libraries, "categories": phoneops.Categories(), "host_version": buildinfo.Description(), "default_project": phoneops.DefaultProject(), "build_tools": phoneops.BuildTools()})
 			return
 		case "setup-command":
 			key := req.URL.Query().Get("key_file")
@@ -330,6 +413,19 @@ func (r *Router) handleDeviceOperations(w http.ResponseWriter, req *http.Request
 			}
 			writeJSON(w, 200, files)
 			return
+		case "media/catalog":
+			root, _, _, err := r.categorySource(req.URL.Query().Get("library_id"), req.URL.Query().Get("category"), false)
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			cat, err := phoneops.CatalogCategory(root, req.URL.Query().Get("category"))
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			writeJSON(w, 200, cat)
+			return
 		default:
 			http.NotFound(w, req)
 			return
@@ -364,6 +460,10 @@ func (r *Router) handleDeviceOperations(w http.ResponseWriter, req *http.Request
 		job = func(ctx context.Context) error { return r.planDeviceManga(ctx, in) }
 	case "manga/start":
 		job = func(ctx context.Context) error { return r.runDeviceManga(ctx, in) }
+	case "media/plan":
+		job = func(ctx context.Context) error { return r.planDeviceMedia(ctx, in) }
+	case "media/start":
+		job = func(ctx context.Context) error { return r.runDeviceMedia(ctx, in) }
 	case "deploy":
 		job = func(ctx context.Context) error { return r.deployDevice(ctx, in) }
 	default:
@@ -424,9 +524,9 @@ func (r *Router) probeDevice(ctx context.Context, in deviceInput) error {
 	d.status.Probe = &p
 	d.mu.Unlock()
 	if p.USB {
-		d.note("已连接 USB，可迁移漫画")
+		d.note("已连接 USB，可迁移资源与更新程序")
 	} else {
-		d.note("当前是无线连接：可更新程序，迁移漫画请插数据线")
+		d.note("当前是无线连接：可更新程序，资源迁移请插数据线")
 	}
 	return nil
 }
@@ -641,4 +741,140 @@ func sameMangaSelection(a, b *phoneops.MangaPlan) bool {
 		}
 	}
 	return true
+}
+
+func sameTransferSelection(a, b *phoneops.TransferPlan) bool {
+	if a.Identity != b.Identity || a.LibraryID != b.LibraryID || a.Category != b.Category || a.Source != b.Source || a.Target != b.Target || a.RemoveSource != b.RemoveSource || len(a.Files) != len(b.Files) {
+		return false
+	}
+	for i, f := range a.Files {
+		g := b.Files[i]
+		if f.Rel != g.Rel || f.Size != g.Size || f.Modified != g.Modified {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Router) planDeviceMedia(ctx context.Context, in deviceInput) error {
+	d := r.deviceOps
+	source, name, spec, err := r.categorySource(in.LibraryID, in.Category, in.RemoveSource)
+	if err != nil {
+		return err
+	}
+	d.note("检查 USB 连线并统计" + spec.Label)
+	a, id, err := r.selectedDevice(ctx, in)
+	if err != nil {
+		return err
+	}
+	if err = a.RequireUSB(ctx); err != nil {
+		return err
+	}
+	remote := phoneops.WiredADB{ADB: a}
+	mode := in.Mode
+	if mode != "items" {
+		mode = "groups"
+	}
+	files, err := phoneops.SelectCategoryFiles(source, spec.ID, mode, in.All, in.Selection)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("没有选中的%s文件", spec.Label)
+	}
+	if spec.ID == "gallery" {
+		files, err = phoneops.PrepareGalleryWAL(source, files)
+		if err != nil {
+			return err
+		}
+	}
+	if in.ReserveGiB < 1 || in.ReserveGiB > 1024 {
+		return errors.New("手机预留空间需为 1–1024 GiB")
+	}
+	target, err := phoneops.LibraryRoot(ctx, remote, in.TargetRoot)
+	if err != nil {
+		return err
+	}
+	p := &phoneops.TransferPlan{
+		ID:            deviceID(),
+		Device:        in.Device,
+		Identity:      id,
+		LibraryID:     in.LibraryID,
+		SourceName:    name,
+		Category:      spec.ID,
+		CategoryLabel: spec.Label,
+		Source:        source,
+		Target:        target,
+		Reserve:       in.ReserveGiB << 30,
+		RemoveSource:  in.RemoveSource,
+		Files:         files,
+	}
+	if previous, e := d.readTransferPlan(); e == nil && sameTransferSelection(previous, p) {
+		p.ID, p.Files = previous.ID, previous.Files
+	}
+	d.note(fmt.Sprintf("检查手机目标与空间：%d 个%s文件", len(files), spec.Label))
+	if err = phoneops.PreviewTransfer(ctx, remote, p); err != nil {
+		return err
+	}
+	if err = d.saveTransferPlan(p); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.status.MediaPlan = viewTransferPlan(p)
+	d.mu.Unlock()
+	d.note(fmt.Sprintf("%s计划就绪：%d 个文件，待传 %.2f GiB；手机剩余 %.2f GiB", spec.Label, len(files), float64(p.Needed)/(1<<30), float64(p.Free)/(1<<30)))
+	return nil
+}
+
+func (r *Router) runDeviceMedia(ctx context.Context, in deviceInput) error {
+	d := r.deviceOps
+	p, err := d.readTransferPlan()
+	if err != nil {
+		return errors.New("请先检查迁移计划")
+	}
+	if p.ID != in.PlanID {
+		return errors.New("计划已变化，请重新查看")
+	}
+	a, id, err := r.selectedDevice(ctx, in)
+	if err != nil {
+		return err
+	}
+	if id != p.Identity {
+		return errors.New("当前设备不是计划中的手机，拒绝传输")
+	}
+	if err = a.RequireUSB(ctx); err != nil {
+		return err
+	}
+	source, _, spec, err := r.categorySource(p.LibraryID, p.Category, p.RemoveSource)
+	if err != nil {
+		return err
+	}
+	if source != p.Source {
+		return errors.New("来源资源库位置已变化，请重新检查")
+	}
+	target, err := phoneops.LibraryRoot(ctx, a, p.Target)
+	if err != nil {
+		return err
+	}
+	if target != p.Target {
+		return errors.New("手机资源库位置变化，请重新检查")
+	}
+	d.note("USB 连线确认，开始或继续" + spec.Label + "迁移；断开后保留已验证进度")
+	err = phoneops.RunTransfer(ctx, phoneops.WiredADB{ADB: a}, p, func(plan *phoneops.TransferPlan) error {
+		if e := d.saveTransferPlan(plan); e != nil {
+			return e
+		}
+		d.mu.Lock()
+		d.status.MediaPlan = viewTransferPlan(plan)
+		d.mu.Unlock()
+		return nil
+	}, func(progress phoneops.Progress) {
+		d.mu.Lock()
+		d.status.Progress = progress
+		d.mu.Unlock()
+	}, platform.Trash)
+	if err == nil {
+		d.note(spec.Label + "已传入手机资源库；手机对应页面刷新即可查看")
+	}
+	return err
 }

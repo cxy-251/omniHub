@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, post } from './api';
-import { useAudio, type Track } from './AudioEngine';
+import { QueueTrackButton, TrackMetaBadges, useAudio, type Track } from './AudioEngine';
 import { usePaged } from './paged';
 import { chip } from './ui';
 import { MusicRatingButtons } from './MusicFeedback';
@@ -74,6 +74,8 @@ export default function MusicCollections({ collection }: { collection: string })
         <button className="min-w-0 flex-1 text-left" disabled={!t} onClick={() => t && engine?.open(scope, names[collection], t.index - 1, true)}>
           <span className="block truncate text-sm">{t?.title ?? '…'}</span><span className="block truncate text-xs text-muted">{t?.artist}{t?.album ? ` · ${t.album}` : ''}</span>
         </button>
+        <TrackMetaBadges track={t} />
+        {t ? <QueueTrackButton track={t} albumId={scope} albumTitle={names[collection]} engine={engine} /> : null}
         {t ? <MusicRatingButtons id={t.id} engine={engine} /> : null}
       </div>)}
       {!rows.length ? <p className="p-4 text-sm text-muted">暂无歌曲或记录</p> : null}

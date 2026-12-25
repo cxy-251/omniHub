@@ -23,6 +23,11 @@ type Remote interface {
 	Append(context.Context, string, io.Reader) error
 }
 
+// Pusher is an optional fast batch upload path implemented by USB ADB transports.
+type Pusher interface {
+	Push(ctx context.Context, files []string, remoteDir string) error
+}
+
 type ADB struct{ Path, Serial string }
 type Device struct {
 	Serial   string `json:"serial"`
@@ -74,6 +79,19 @@ func (a ADB) Append(ctx context.Context, script string, r io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	_, err := command(ctx, a.Path, []string{"-s", a.Serial, "shell", "-T", script}, r)
+	return err
+}
+func (a ADB) Push(ctx context.Context, files []string, remoteDir string) error {
+	if len(files) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	args := make([]string, 0, len(files)+2)
+	args = append(args, "push")
+	args = append(args, files...)
+	args = append(args, strings.TrimRight(remoteDir, "/")+"/")
+	_, err := a.Run(ctx, args...)
 	return err
 }
 func (a ADB) Identity(ctx context.Context) (string, error) {
@@ -221,4 +239,10 @@ func (a WiredADB) Append(ctx context.Context, script string, in io.Reader) error
 		return err
 	}
 	return a.ADB.Append(ctx, script, in)
+}
+func (a WiredADB) Push(ctx context.Context, files []string, remoteDir string) error {
+	if err := a.RequireUSB(ctx); err != nil {
+		return err
+	}
+	return a.ADB.Push(ctx, files, remoteDir)
 }

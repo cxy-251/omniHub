@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, post } from './api';
 import { usePaged } from './paged';
-import { formatTime, useAudio, type Track } from './AudioEngine';
+import { formatTime, QueueTrackButton, TrackMetaBadges, useAudio, type Track } from './AudioEngine';
 import { chip, stored, store } from './ui';
 import VirtualList from './VirtualList';
 import MusicCollections from './MusicCollections';
@@ -69,6 +69,8 @@ function MusicPane({ artist }: { artist?: Artist }) {
         <span className="min-w-0 flex-1 truncate text-sm">{t?.title ?? '…'}</span>
         {t?.lyrics_status ? <span className="shrink-0 text-xs text-[#e3b341]">{lyricStatusText[t.lyrics_status] ?? t.lyrics_status}</span> : null}
         </button>
+        <TrackMetaBadges track={t} />
+        {t ? <QueueTrackButton track={t} albumId={artist.id} albumTitle={artist.title} engine={engine} /> : null}
         {t ? <MusicRatingButtons id={t.id} engine={engine} /> : null}
       </div>;
     }} /> : null}

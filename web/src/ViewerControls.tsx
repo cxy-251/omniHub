@@ -306,6 +306,13 @@ export const IconSleep = () => (
   </Svg>
 );
 
+export const IconCrossfade = () => (
+  <Svg>
+    <path d="M2 17c4 0 5.5-10 10-10s6 10 10 10" />
+    <path d="M2 7c4 0 5.5 10 10 10s6-10 10-10" opacity="0.55" />
+  </Svg>
+);
+
 export const IconStop = () => (
   <Svg fill="currentColor">
     <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -361,6 +368,25 @@ export const IconMotion = () => (
     <path d="M5 12h14" />
     <path d="m15 8 4 4-4 4" />
     <path d="m9 8-4 4 4 4" />
+  </Svg>
+);
+
+export const IconQueue = () => (
+  <Svg>
+    <path d="M3 6h14" />
+    <path d="M3 12h14" />
+    <path d="M3 18h9" />
+    <polygon points="16 14 22 17.5 16 21 16 14" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const IconQueueAdd = () => (
+  <Svg>
+    <path d="M3 6h12" />
+    <path d="M3 12h12" />
+    <path d="M3 18h8" />
+    <path d="M18 14v6" />
+    <path d="M15 17h6" />
   </Svg>
 );
 

@@ -19,7 +19,7 @@ Rectangle {
     property var stateData: ({})
     property var cfg: ({
         speed_multiplier: 3,
-        speed_override_always: false,
+        speed_override_always: true,
         auto_collect_pickups: true,
         auto_collect_banks: false,
         infinite_lives: false,
@@ -28,6 +28,7 @@ Rectangle {
         auto_activate_abilities: false,
         tower_xp_multiplier: 5,
         monkey_money_multiplier: 3,
+        starting_bonus_cash: 100000,
         show_in_game_overlay: true,
         overlay_expanded: false,
         overlay_x: 14,
@@ -261,6 +262,20 @@ Rectangle {
                     text: "在游戏画面内显示触屏悬浮胶囊"
                     checked: !!panel.cfg.show_in_game_overlay
                     onToggled: panel.updateConfig({show_in_game_overlay: checked})
+                }
+
+                Label { text: "新开局默认追加金币"; color: "#8b949e"; font.pixelSize: 12; font.bold: true }
+                RowLayout {
+                    spacing: 5
+                    Repeater {
+                        model: [[0, "关闭"], [50000, "5万"], [100000, "10万"], [500000, "50万"]]
+                        delegate: Chip {
+                            required property var modelData
+                            text: modelData[1]
+                            selected: Math.abs((panel.cfg.starting_bonus_cash || 0) - modelData[0]) < 1
+                            onClicked: panel.updateConfig({starting_bonus_cash: modelData[0]})
+                        }
+                    }
                 }
 
                 Label { text: "过关猴钞倍率"; color: "#8b949e"; font.pixelSize: 12; font.bold: true }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from './api';
-import { useAudio, type Track } from './AudioEngine';
+import { QueueTrackButton, TrackMetaBadges, useAudio, type Track } from './AudioEngine';
 import { MusicRatingButtons } from './MusicFeedback';
 import MusicCover from './MusicCover';
 import VirtualGrid from './VirtualGrid';
@@ -23,6 +23,8 @@ function AlbumTracks({ album, artist }: { album: Album; artist: Artist }) {
       const track = tracks.item(index), selected = !!track && track.id === engine?.track?.id;
       return <div className={`album-track ${selected ? 'is-playing' : ''}`}>
         <button disabled={!track} onClick={() => track && engine?.open(album.id, album.album, track.index - 1, true)}><span>{index + 1}</span><span>{track?.title ?? '正在读取…'}</span>{selected ? <span className="track-state">{engine?.playing ? '播放中' : '已暂停'}</span> : null}</button>
+        <TrackMetaBadges track={track} />
+        {track ? <QueueTrackButton track={track} albumId={album.id} albumTitle={album.album} engine={engine} /> : null}
         {track ? <MusicRatingButtons id={track.id} engine={engine} /> : null}
       </div>;
     }} />

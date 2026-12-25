@@ -26,6 +26,7 @@ type btd6Config struct {
 	AutoActivateAbilities  bool    `json:"auto_activate_abilities"`
 	TowerXpMultiplier      float64 `json:"tower_xp_multiplier"`
 	MonkeyMoneyMultiplier  float64 `json:"monkey_money_multiplier"`
+	StartingBonusCash      float64 `json:"starting_bonus_cash"`
 	ShowInGameOverlay      bool    `json:"show_in_game_overlay"`
 	OverlayExpanded        bool    `json:"overlay_expanded"`
 	OverlayX               float64 `json:"overlay_x"`
@@ -50,9 +51,11 @@ var btd6FileMu sync.Mutex
 func defaultBTD6Config() btd6Config {
 	return btd6Config{
 		SpeedMultiplier:       3.0,
+		SpeedOverrideAlways:   true,
 		AutoCollectPickups:    true,
 		TowerXpMultiplier:     5.0,
 		MonkeyMoneyMultiplier: 3.0,
+		StartingBonusCash:     100000,
 		ShowInGameOverlay:     true,
 		OverlayX:              14,
 		OverlayY:              104,
@@ -74,6 +77,11 @@ func clampBTD6Config(c *btd6Config) {
 		c.MonkeyMoneyMultiplier = 1
 	} else if c.MonkeyMoneyMultiplier > 50 {
 		c.MonkeyMoneyMultiplier = 50
+	}
+	if c.StartingBonusCash < 0 || math.IsNaN(c.StartingBonusCash) {
+		c.StartingBonusCash = 0
+	} else if c.StartingBonusCash > 10000000 {
+		c.StartingBonusCash = 10000000
 	}
 	if c.OverlayX < 0 || math.IsNaN(c.OverlayX) {
 		c.OverlayX = 0

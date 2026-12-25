@@ -2,11 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { api, post, request } from './api';
 import { store, stored } from './ui';
 import { MusicRatingButtons } from './MusicFeedback';
+import { audioCoverURL } from './MusicCover';
 import { useHash } from './useHash';
 import {
+  IconCrossfade,
   IconForward30,
   IconPause,
   IconPlay,
+  IconQueue,
+  IconQueueAdd,
   IconRepeatList,
   IconRepeatOne,
   IconRewind10,
@@ -28,17 +32,29 @@ export type MusicState = { ratings: Record<string, number>; can_rate: boolean; c
 type Mode = 'list' | 'single' | 'random';
 const speeds = [1, 1.25, 1.5, 1.75, 2, 0.75];
 const sleepChoices = [0, 15, 30, 45, 60];
+const crossfadeChoices = [0, 3, 6, 9];
+const isMusicTrack = (id?: string) => !!id?.includes(':media_library/audio/music/');
+const trackStreamURL = (id: string) => `/api/media/audio/stream?path=${encodeURIComponent(id)}`;
+
+export type QueuedTrack = { uid: string; track: Track; albumId?: string; albumTitle?: string };
+type PrefetchedTrack = { albumId: string; albumTitle: string; mode: Mode; fromId: string; pos: number; total: number; track: Track; queueUid?: string };
 
 export type Engine = {
-  albumId: string; albumTitle: string; track?: Track; position: number; total: number;
-  playing: boolean; current: number; duration: number; rate: number; mode: Mode; sleepMinutes: number; error: string;
+  albumId: string; albumTitle: string; track?: Track; tags: TrackTags; upNext?: Track; queue: QueuedTrack[];
+  position: number; total: number;
+  playing: boolean; current: number; duration: number; rate: number; mode: Mode; sleepMinutes: number; crossfade: number; error: string;
   volume: number; muted: boolean;
   setVolume(v: number): void; toggleMute(): void;
   open(album: string, title: string, pos: number, autoplay: boolean): void;
   continueAlbum(album: string, title: string): void;
+  enqueueNext(track: Track, albumId?: string, albumTitle?: string): void;
+  enqueueEnd(track: Track, albumId?: string, albumTitle?: string): void;
+  removeQueued(uid: string): void;
+  playQueued(uid: string): void;
+  clearQueue(): void;
   toggle(): void; seek(seconds: number): void; seekBy(delta: number): void;
   next(): void; previous(): void; stop(skipSave?: boolean): void;
-  cycleRate(): void; cycleMode(): void; cycleSleep(): void; setMode(m: Mode): void;
+  cycleRate(): void; cycleMode(): void; cycleSleep(): void; cycleCrossfade(): void; setMode(m: Mode): void;
   music: MusicState; musicVersion: number; musicCatalogVersion: number;
   refreshMusic(catalog?: boolean): Promise<void>;
   rateMusic(id: string, rating: number): Promise<void>;
@@ -54,10 +70,17 @@ export function formatTime(s: number) {
 }
 
 export function AudioProvider({ children }: { children: ReactNode }) {
-  const audio = useRef<HTMLAudioElement>(null);
+  const slot0 = useRef<HTMLAudioElement>(null);
+  const slot1 = useRef<HTMLAudioElement>(null);
+  const activeSlot = useRef<0 | 1>(0);
+  const getSlot = (s: 0 | 1) => (s === 0 ? slot0.current : slot1.current);
+  const activeAudio = () => getSlot(activeSlot.current);
+
   const [albumId, setAlbumId] = useState('');
   const [albumTitle, setAlbumTitle] = useState('');
   const [track, setTrack] = useState<Track>();
+  const [upNext, setUpNext] = useState<Track>();
+  const [queue, setQueue] = useState<QueuedTrack[]>([]);
   const [position, setPosition] = useState(-1);
   const [total, setTotal] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -65,6 +88,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const [duration, setDuration] = useState(0);
   const [rate, setRate] = useState(() => stored('omnihub.audio.rate', 1));
   const [mode, setMode] = useState<Mode>(() => stored('omnihub.audio.mode', 'list'));
+  const [crossfade, setCrossfade] = useState(() => stored('omnihub.audio.crossfade', 6));
   const [sound, setSound] = useState(() => stored('omnihub.audio.sound', { muted: false, volume: 1 }));
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [sleepAt, setSleepAt] = useState(0);
@@ -72,45 +96,140 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const [music, setMusic] = useState<MusicState>({ ratings: {}, can_rate: false, can_trash: false });
   const [musicVersion, setMusicVersion] = useState(0);
   const [musicCatalogVersion, setMusicCatalogVersion] = useState(0);
+
+  const tags = useTrackTags(track?.id);
   const saved = useRef(-1);
+  const soundRef = useRef(sound);
+  soundRef.current = sound;
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
+  const crossfadeRef = useRef(crossfade);
+  crossfadeRef.current = crossfade;
   const state = useRef({ albumId, albumTitle, position, total, mode, track });
   state.current = { albumId, albumTitle, position, total, mode, track };
 
+  const prefetchRef = useRef<PrefetchedTrack | null>(null);
+  const prefetchKeyRef = useRef('');
+  const prefetchCtrlRef = useRef<AbortController | null>(null);
+  const fadingFromRef = useRef('');
+  const fadeTimerRef = useRef<number | null>(null);
+  const queueRef = useRef<QueuedTrack[]>([]);
+  queueRef.current = queue;
+  const queueSeqRef = useRef(0);
+  const playingQueueRef = useRef(false);
+
+  const stopFade = useCallback((resetStandby = true) => {
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    if (resetStandby) {
+      const standby = getSlot((1 - activeSlot.current) as 0 | 1);
+      if (standby) {
+        standby.pause();
+        standby.removeAttribute('src');
+        standby.load();
+      }
+    }
+    const cur = activeAudio();
+    if (cur) {
+      cur.muted = soundRef.current.muted;
+      cur.volume = Math.max(0, Math.min(1, soundRef.current.volume));
+    }
+  }, []);
+
+  const clearPrefetch = useCallback(() => {
+    prefetchCtrlRef.current?.abort();
+    prefetchCtrlRef.current = null;
+    prefetchKeyRef.current = '';
+    prefetchRef.current = null;
+    setUpNext(queueRef.current[0]?.track);
+  }, []);
+
   useEffect(() => store('omnihub.audio.rate', rate), [rate]);
   useEffect(() => store('omnihub.audio.mode', mode), [mode]);
+  useEffect(() => store('omnihub.audio.crossfade', crossfade), [crossfade]);
   useEffect(() => store('omnihub.audio.sound', sound), [sound]);
-  useEffect(() => { if (audio.current) audio.current.playbackRate = rate; }, [rate, track]);
   useEffect(() => {
-    if (audio.current) {
-      audio.current.muted = sound.muted;
-      audio.current.volume = Math.max(0, Math.min(1, sound.volume));
+    const a = activeAudio();
+    if (a) a.playbackRate = rate;
+  }, [rate, track]);
+  useEffect(() => {
+    const a = activeAudio();
+    if (!a) return;
+    a.muted = sound.muted;
+    if (fadeTimerRef.current === null) {
+      a.volume = Math.max(0, Math.min(1, sound.volume));
+    } else {
+      const standby = getSlot((1 - activeSlot.current) as 0 | 1);
+      if (standby) standby.muted = sound.muted;
     }
   }, [sound, track]);
+  useEffect(() => {
+    if (prefetchRef.current && prefetchRef.current.mode !== mode) clearPrefetch();
+  }, [mode, clearPrefetch]);
+  useEffect(() => () => { stopFade(false); clearPrefetch(); }, [stopFade, clearPrefetch]);
 
-  const save = useCallback(() => {
-    const a = audio.current, t = state.current.track;
+  const save = useCallback((forceComplete = false) => {
+    const a = activeAudio(), t = state.current.track;
     if (!a || !t || !a.src) return;
     const pos = a.currentTime, dur = Number.isFinite(a.duration) ? a.duration : 0;
-    const done = dur > 0 && pos >= dur - 5;
-    if (pos < 3 && !done) return;
+    const done = dur > 0 && (forceComplete || pos >= dur - 5);
+    if (!forceComplete && pos < 3 && !done) return;
     const offset = done ? dur : Math.floor(pos);
     if (saved.current === offset) return;
     saved.current = offset;
     post('/api/media/audio/progress', { audio_id: t.id, offset, duration: dur }).catch(() => undefined);
   }, []);
 
-  const load = useCallback((t: Track, album: string, title: string, pos: number, count: number, autoplay: boolean) => {
-    const a = audio.current;
-    if (!a) return;
-    save();
-    setAlbumId(album); setAlbumTitle(title); setPosition(pos); setTotal(count); setTrack(t); setError('');
+  const mountTrackToSlot = useCallback((targetSlot: 0 | 1, t: Track, album: string, title: string, pos: number, count: number, autoplay: boolean, reuseLoadedSrc: boolean, fromQueue = false) => {
+    const el = getSlot(targetSlot);
+    if (!el) return;
+    activeSlot.current = targetSlot;
+    playingQueueRef.current = fromQueue;
+    if (!fromQueue) {
+      setAlbumId(album); setAlbumTitle(title); setPosition(pos); setTotal(count);
+    }
+    setTrack(t); setError('');
+    setCurrent(0); setDuration(Number.isFinite(el.duration) && reuseLoadedSrc ? el.duration : 0);
     saved.current = -1;
-    a.src = `/api/media/audio/stream?path=${encodeURIComponent(t.id)}`;
-    const resume = t.offset > 3 && !(t.duration > 0 && t.offset >= t.duration - 5) ? t.offset : 0;
-    a.onloadedmetadata = () => { if (resume) a.currentTime = resume; a.playbackRate = rate; };
-    if (autoplay) a.play().catch(() => undefined);
-    store('omnihub.audio.last', { album, title, pos });
-  }, [rate, save]);
+    fadingFromRef.current = '';
+    const resume = !fromQueue && t.offset > 3 && !(t.duration > 0 && t.offset >= t.duration - 5) ? t.offset : 0;
+    const expectedSrc = trackStreamURL(t.id);
+    if (!reuseLoadedSrc || !el.getAttribute('src') || el.getAttribute('src') !== expectedSrc) {
+      el.preload = 'metadata';
+      el.src = expectedSrc;
+      el.onloadedmetadata = () => {
+        if (activeSlot.current !== targetSlot) return;
+        if (resume) el.currentTime = resume;
+        el.playbackRate = rateRef.current;
+      };
+    } else {
+      el.onloadedmetadata = null;
+      if (el.readyState >= 1) {
+        if (resume && Math.abs(el.currentTime - resume) > 1) el.currentTime = resume;
+        else if (!resume && el.currentTime > 0.5) el.currentTime = 0;
+        el.playbackRate = rateRef.current;
+      } else {
+        el.onloadedmetadata = () => {
+          if (activeSlot.current !== targetSlot) return;
+          if (resume) el.currentTime = resume;
+          el.playbackRate = rateRef.current;
+        };
+      }
+    }
+    el.muted = soundRef.current.muted;
+    if (fadeTimerRef.current === null) el.volume = Math.max(0, Math.min(1, soundRef.current.volume));
+    if (autoplay) el.play().catch(() => undefined);
+    if (!fromQueue) store('omnihub.audio.last', { album, title, pos });
+  }, []);
+
+  const load = useCallback((t: Track, album: string, title: string, pos: number, count: number, autoplay: boolean) => {
+    save();
+    stopFade();
+    clearPrefetch();
+    mountTrackToSlot(activeSlot.current, t, album, title, pos, count, autoplay, false);
+  }, [save, stopFade, clearPrefetch, mountTrackToSlot]);
 
   const open = useCallback((album: string, title: string, pos: number, autoplay: boolean) => {
     const q = new URLSearchParams({ path: album, limit: '1', offset: String(Math.max(0, pos)) });
@@ -120,6 +239,155 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       load(list[0], album, title, Math.max(0, pos), Number(response.headers.get('X-Total-Count') ?? 1), autoplay);
     }).catch((e: Error) => setError(e.message));
   }, [load]);
+
+  const activatePrefetched = useCallback((pref: PrefetchedTrack, withFade: boolean) => {
+    const oldSlot = activeSlot.current;
+    const newSlot = (1 - oldSlot) as 0 | 1;
+    const outgoing = getSlot(oldSlot);
+    const incoming = getSlot(newSlot);
+    const fromQueue = !!pref.queueUid;
+    if (pref.queueUid) {
+      const nextQ = queueRef.current.filter(item => item.uid !== pref.queueUid);
+      queueRef.current = nextQ;
+      setQueue(nextQ);
+    }
+    if (!incoming) {
+      if (fromQueue) {
+        load(pref.track, pref.albumId, pref.albumTitle, pref.pos, pref.total, true);
+      } else {
+        open(pref.albumId, pref.albumTitle, pref.pos, true);
+      }
+      return;
+    }
+
+    save(withFade);
+    if (!withFade) {
+      stopFade(false);
+      if (outgoing) {
+        outgoing.pause();
+        outgoing.removeAttribute('src');
+        outgoing.load();
+      }
+      clearPrefetch();
+      mountTrackToSlot(newSlot, pref.track, pref.albumId, pref.albumTitle, pref.pos, pref.total, true, true, fromQueue);
+      return;
+    }
+
+    stopFade(false);
+    clearPrefetch();
+    if (outgoing) outgoing.onloadedmetadata = null;
+    incoming.volume = 0;
+    mountTrackToSlot(newSlot, pref.track, pref.albumId, pref.albumTitle, pref.pos, pref.total, true, true, fromQueue);
+    const fadeDurationMs = crossfadeRef.current * 1000;
+    const startedAt = Date.now();
+    fadeTimerRef.current = window.setInterval(() => {
+      const p = Math.min(1, (Date.now() - startedAt) / fadeDurationMs);
+      const targetVol = soundRef.current.muted ? 0 : Math.max(0, Math.min(1, soundRef.current.volume));
+      if (outgoing) {
+        outgoing.muted = soundRef.current.muted;
+        outgoing.volume = targetVol * Math.cos(p * Math.PI / 2);
+      }
+      incoming.muted = soundRef.current.muted;
+      incoming.volume = targetVol * Math.sin(p * Math.PI / 2);
+      if (p >= 1 || incoming.paused) {
+        if (fadeTimerRef.current !== null) {
+          window.clearInterval(fadeTimerRef.current);
+          fadeTimerRef.current = null;
+        }
+        if (outgoing) {
+          outgoing.pause();
+          outgoing.removeAttribute('src');
+          outgoing.load();
+          outgoing.volume = targetVol;
+        }
+        incoming.volume = targetVol;
+      }
+    }, 50);
+  }, [clearPrefetch, load, mountTrackToSlot, open, save, stopFade]);
+
+  const schedulePrefetch = useCallback((curTrack: Track, curDur: number, curPosTime: number) => {
+    const s = state.current;
+    const head = queueRef.current[0];
+    if (s.mode === 'single' || curDur <= 0) return;
+    if (!head && s.total <= 1) return;
+    if (curDur > 30 && curDur - curPosTime > 18) return;
+
+    if (head) {
+      const key = `q|${head.uid}|${curTrack.id}`;
+      if (prefetchKeyRef.current === key) return;
+      prefetchCtrlRef.current?.abort();
+      prefetchKeyRef.current = key;
+      const pref: PrefetchedTrack = {
+        albumId: s.albumId,
+        albumTitle: s.albumTitle,
+        mode: s.mode,
+        fromId: curTrack.id,
+        pos: s.position,
+        total: s.total,
+        track: head.track,
+        queueUid: head.uid,
+      };
+      prefetchRef.current = pref;
+      setUpNext(head.track);
+      if (fadeTimerRef.current === null) {
+        const standby = getSlot((1 - activeSlot.current) as 0 | 1);
+        if (standby) {
+          standby.preload = 'auto';
+          standby.src = trackStreamURL(head.track.id);
+          standby.volume = 0;
+          standby.load();
+        }
+      }
+      return;
+    }
+
+    const key = `${s.albumId}|${s.mode}|${curTrack.id}`;
+    if (prefetchKeyRef.current === key) return;
+
+    prefetchCtrlRef.current?.abort();
+    prefetchKeyRef.current = key;
+    const controller = new AbortController();
+    prefetchCtrlRef.current = controller;
+
+    let nextPos: number;
+    if (s.mode === 'random') {
+      const r = Math.floor(Math.random() * (s.total - 1));
+      nextPos = r >= s.position ? r + 1 : r;
+    } else {
+      nextPos = (s.position + 1) % s.total;
+    }
+
+    const q = new URLSearchParams({ path: s.albumId, limit: '1', offset: String(nextPos) });
+    request(`/api/media/audio/tracks?${q}`, { signal: controller.signal }).then(async response => {
+      const list = await response.json() as Track[];
+      if (controller.signal.aborted || !list.length || queueRef.current.length > 0) return;
+      const cur = state.current;
+      if (cur.track?.id !== curTrack.id || cur.mode !== s.mode || cur.albumId !== s.albumId) return;
+      const nextTrack = list[0];
+      const totalCount = Number(response.headers.get('X-Total-Count') ?? cur.total);
+      const pref: PrefetchedTrack = {
+        albumId: s.albumId,
+        albumTitle: s.albumTitle,
+        mode: s.mode,
+        fromId: curTrack.id,
+        pos: nextPos,
+        total: totalCount,
+        track: nextTrack,
+      };
+      prefetchRef.current = pref;
+      setUpNext(nextTrack);
+      // 仅向闲置槽位预热流连接，不触发播放；若正在做上次切歌的淡出则延后，防止覆盖 outgoing 音频流
+      if (fadeTimerRef.current === null) {
+        const standby = getSlot((1 - activeSlot.current) as 0 | 1);
+        if (standby) {
+          standby.preload = 'auto';
+          standby.src = trackStreamURL(nextTrack.id);
+          standby.volume = 0;
+          standby.load();
+        }
+      }
+    }).catch(() => undefined);
+  }, []);
 
   // 继续一张专辑：从最近听过的那集的断点接着放；没听过就从第一集开始。
   const continueAlbum = useCallback((album: string, title: string) => {
@@ -134,39 +402,116 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     }).catch((e: Error) => setError(e.message));
   }, [open]);
 
+  const enqueueItem = useCallback((t: Track, toFront: boolean, album?: string, title?: string) => {
+    if (!state.current.track) {
+      load(t, album || t.id, title || t.album || t.artist || t.title, 0, 1, true);
+      return;
+    }
+    const item: QueuedTrack = { uid: `q${++queueSeqRef.current}`, track: t, albumId: album, albumTitle: title };
+    const nextQ = toFront ? [item, ...queueRef.current] : [...queueRef.current, item];
+    queueRef.current = nextQ;
+    setQueue(nextQ);
+    if (toFront || nextQ.length === 1) {
+      prefetchCtrlRef.current?.abort();
+      prefetchKeyRef.current = '';
+      prefetchRef.current = null;
+      setUpNext(nextQ[0]?.track);
+    }
+  }, [load]);
+
+  const enqueueNext = useCallback((t: Track, album?: string, title?: string) => enqueueItem(t, true, album, title), [enqueueItem]);
+  const enqueueEnd = useCallback((t: Track, album?: string, title?: string) => enqueueItem(t, false, album, title), [enqueueItem]);
+  const removeQueued = useCallback((uid: string) => {
+    const prevHead = queueRef.current[0]?.uid;
+    const nextQ = queueRef.current.filter(item => item.uid !== uid);
+    queueRef.current = nextQ;
+    setQueue(nextQ);
+    if (prevHead === uid || prefetchRef.current?.queueUid === uid) {
+      prefetchCtrlRef.current?.abort();
+      prefetchKeyRef.current = '';
+      prefetchRef.current = null;
+      setUpNext(nextQ[0]?.track);
+    }
+  }, []);
+  const clearQueue = useCallback(() => {
+    queueRef.current = [];
+    setQueue([]);
+    if (prefetchRef.current?.queueUid) {
+      prefetchCtrlRef.current?.abort();
+      prefetchKeyRef.current = '';
+      prefetchRef.current = null;
+    }
+    setUpNext(undefined);
+  }, []);
+  const playQueued = useCallback((uid: string) => {
+    const target = queueRef.current.find(item => item.uid === uid);
+    if (!target) return;
+    const nextQ = queueRef.current.filter(item => item.uid !== uid);
+    queueRef.current = nextQ;
+    setQueue(nextQ);
+    save();
+    stopFade();
+    clearPrefetch();
+    const s = state.current;
+    mountTrackToSlot(activeSlot.current, target.track, s.albumId, s.albumTitle, s.position, s.total, true, false, true);
+  }, [clearPrefetch, mountTrackToSlot, save, stopFade]);
+
   const next = useCallback(() => {
     const s = state.current;
+    const head = queueRef.current[0];
+    if (head) {
+      const pref = prefetchRef.current;
+      if (pref && pref.queueUid === head.uid && fadeTimerRef.current === null) {
+        activatePrefetched(pref, false);
+        return;
+      }
+      playQueued(head.uid);
+      return;
+    }
     if (!s.total) return;
+    const pref = prefetchRef.current;
+    if (pref && s.track && pref.fromId === s.track.id && pref.albumId === s.albumId && pref.mode === s.mode && fadeTimerRef.current === null) {
+      activatePrefetched(pref, false);
+      return;
+    }
     if (s.mode === 'random' && s.total > 1) {
       const r = Math.floor(Math.random() * (s.total - 1));
       open(s.albumId, s.albumTitle, r >= s.position ? r + 1 : r, true);
     } else open(s.albumId, s.albumTitle, (s.position + 1) % s.total, true);
-  }, [open]);
+  }, [activatePrefetched, open, playQueued]);
   const previous = useCallback(() => {
-    const a = audio.current, s = state.current;
+    const a = activeAudio(), s = state.current;
     if (!a) return;
+    stopFade();
     if (a.currentTime > 5 || s.position <= 0) a.currentTime = 0;
     else open(s.albumId, s.albumTitle, s.position - 1, true);
-  }, [open]);
+  }, [open, stopFade]);
   const ended = useCallback(() => {
-    save();
-    if (state.current.mode === 'single' && audio.current) { audio.current.currentTime = 0; void audio.current.play(); } else next();
+    save(true);
+    const a = activeAudio();
+    if (state.current.mode === 'single' && a) { a.currentTime = 0; void a.play(); } else next();
   }, [next, save]);
   const stop = useCallback((skipSave = false) => {
     if (!skipSave) save();
+    stopFade(false);
+    queueRef.current = [];
+    setQueue([]);
+    clearPrefetch();
+    playingQueueRef.current = false;
     state.current = { ...state.current, track: undefined };
-    const a = audio.current;
-    if (a) { a.pause(); a.removeAttribute('src'); a.load(); }
+    for (const a of [slot0.current, slot1.current]) {
+      if (a) { a.pause(); a.removeAttribute('src'); a.load(); }
+    }
     setTrack(undefined); setPosition(-1); setSleepMinutes(0); setSleepAt(0);
     store('omnihub.audio.last', null);
-  }, [save]);
+  }, [save, stopFade, clearPrefetch]);
   const refreshMusic = useCallback(async (catalog = false) => {
     const data = await api<MusicState>('/api/media/audio/music/state');
     setMusic(data); setMusicVersion(v => v + 1);
     if (catalog) setMusicCatalogVersion(v => v + 1);
     const s = state.current;
-    if (!s.track?.id.includes(':media_library/audio/music/')) return;
-    const id = s.track.id;
+    if (!isMusicTrack(s.track?.id) || playingQueueRef.current) return;
+    const id = s.track!.id;
     const response = await request(`/api/media/audio/tracks?${new URLSearchParams({ path: s.albumId, locate: id, limit: '1' })}`);
     const rows = await response.json() as Track[];
     if (state.current.track?.id !== id) return;
@@ -177,7 +522,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     try { await post('/api/media/audio/music/rating', { id, rating }); await refreshMusic(); }
     catch (e) { setError((e as Error).message); throw e; }
   }, [refreshMusic]);
-  useEffect(() => { if (track?.id.includes(':media_library/audio/music/')) void refreshMusic().catch(() => undefined); }, [track?.id, refreshMusic]);
+  useEffect(() => { if (isMusicTrack(track?.id)) void refreshMusic().catch(() => undefined); }, [track?.id, refreshMusic]);
 
   // 启动时恢复上次的专辑与分集（暂停状态）。
   useEffect(() => {
@@ -187,52 +532,99 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   // 播放中每 15 秒存一次断点；离开页面时也存。
   useEffect(() => {
     if (!playing) return;
-    const timer = window.setInterval(save, 15000);
+    const timer = window.setInterval(() => save(), 15000);
     return () => window.clearInterval(timer);
   }, [playing, save]);
   useEffect(() => {
-    window.addEventListener('pagehide', save);
-    return () => window.removeEventListener('pagehide', save);
+    const onHide = () => save();
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
   }, [save]);
   // 定时关闭
   useEffect(() => {
     if (!sleepAt) return;
-    const timer = window.setInterval(() => { if (Date.now() >= sleepAt) { audio.current?.pause(); setSleepMinutes(0); setSleepAt(0); } }, 5000);
+    const timer = window.setInterval(() => { if (Date.now() >= sleepAt) { stopFade(); activeAudio()?.pause(); setSleepMinutes(0); setSleepAt(0); } }, 5000);
     return () => window.clearInterval(timer);
-  }, [sleepAt]);
-  // 锁屏 / 耳机按键（Media Session）
+  }, [sleepAt, stopFade]);
+  // 锁屏 / 耳机按键（Media Session）：补全真实歌手与封面
   useEffect(() => {
     const ms = navigator.mediaSession;
     if (!ms || !track) return;
-    ms.metadata = new MediaMetadata({ title: track.title, album: albumTitle, artist: 'omniHub' });
-    ms.setActionHandler('play', () => void audio.current?.play());
-    ms.setActionHandler('pause', () => audio.current?.pause());
+    const artistName = tags.artist || track.artist || 'omniHub';
+    const albumName = tags.album || track.album || albumTitle;
+    const artwork = tags.has_cover ? [{ src: new URL(audioCoverURL(track.id), location.origin).href }] : [];
+    ms.metadata = new MediaMetadata({ title: track.title, artist: artistName, album: albumName, artwork });
+    ms.setActionHandler('play', () => void activeAudio()?.play());
+    ms.setActionHandler('pause', () => { stopFade(); activeAudio()?.pause(); });
     ms.setActionHandler('previoustrack', previous);
     ms.setActionHandler('nexttrack', next);
-    ms.setActionHandler('seekbackward', () => { if (audio.current) audio.current.currentTime -= 10; });
-    ms.setActionHandler('seekforward', () => { if (audio.current) audio.current.currentTime += 30; });
-  }, [track, albumTitle, next, previous]);
+    ms.setActionHandler('seekbackward', () => { const a = activeAudio(); if (a) a.currentTime = Math.max(0, a.currentTime - 10); });
+    ms.setActionHandler('seekforward', () => { const a = activeAudio(); if (a) a.currentTime += 30; });
+  }, [track, tags, albumTitle, next, previous, stopFade]);
+
+  const handleActiveTimeUpdate = useCallback((el: HTMLAudioElement) => {
+    const t = el.currentTime;
+    setCurrent(t);
+    const dur = Number.isFinite(el.duration) ? el.duration : 0;
+    const curTrack = state.current.track;
+    if (!curTrack || el.paused || dur <= 0) return;
+
+    schedulePrefetch(curTrack, dur, t);
+
+    const cf = crossfadeRef.current;
+    const pref = prefetchRef.current;
+    if (
+      cf > 0 &&
+      isMusicTrack(curTrack.id) &&
+      state.current.mode !== 'single' &&
+      (queueRef.current.length > 0 || state.current.total > 1) &&
+      dur > Math.max(15, cf * 2 + 4) &&
+      fadingFromRef.current !== curTrack.id &&
+      pref &&
+      pref.fromId === curTrack.id &&
+      pref.mode === state.current.mode
+    ) {
+      const remaining = dur - t;
+      if (remaining > 0.2 && remaining <= cf) {
+        fadingFromRef.current = curTrack.id;
+        activatePrefetched(pref, true);
+      }
+    }
+  }, [activatePrefetched, schedulePrefetch]);
 
   const engine = useMemo<Engine>(() => ({
-    albumId, albumTitle, track, position, total, playing, current, duration, rate, mode, sleepMinutes, error,
+    albumId, albumTitle, track, tags, upNext, queue, position, total, playing, current, duration, rate, mode, sleepMinutes, crossfade, error,
     volume: sound.volume, muted: sound.muted,
     setVolume: (v: number) => {
       const clamped = Math.max(0, Math.min(1, v));
       const nextMuted = clamped === 0;
       setSound({ muted: nextMuted, volume: clamped });
-      if (audio.current) { audio.current.muted = nextMuted; audio.current.volume = clamped; }
+      const a = activeAudio();
+      if (a) {
+        a.muted = nextMuted;
+        if (fadeTimerRef.current === null) a.volume = clamped;
+      }
     },
     toggleMute: () => {
       const nextMuted = !sound.muted;
       const nextVol = !nextMuted && sound.volume === 0 ? 0.6 : sound.volume;
       setSound({ muted: nextMuted, volume: nextVol });
-      if (audio.current) { audio.current.muted = nextMuted; audio.current.volume = nextVol; }
+      const a = activeAudio();
+      if (a) {
+        a.muted = nextMuted;
+        if (fadeTimerRef.current === null) a.volume = nextVol;
+      }
     },
-    open, continueAlbum, next, previous, stop,
+    open, continueAlbum, enqueueNext, enqueueEnd, removeQueued, playQueued, clearQueue, next, previous, stop,
     music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic,
-    toggle: () => { const a = audio.current; if (!a) return; if (a.paused) void a.play(); else a.pause(); },
-    seek: s => { if (audio.current) audio.current.currentTime = s; },
-    seekBy: d => { if (audio.current) audio.current.currentTime = Math.max(0, audio.current.currentTime + d); },
+    toggle: () => {
+      const a = activeAudio();
+      if (!a) return;
+      if (a.paused) void a.play();
+      else { stopFade(); a.pause(); }
+    },
+    seek: s => { stopFade(); if (activeAudio()) activeAudio()!.currentTime = s; },
+    seekBy: d => { stopFade(); if (activeAudio()) activeAudio()!.currentTime = Math.max(0, activeAudio()!.currentTime + d); },
     cycleRate: () => setRate(r => speeds[(speeds.indexOf(r) + 1) % speeds.length]),
     setMode,
     cycleMode: () => setMode(m => (['list', 'single', 'random'] as Mode[])[(['list', 'single', 'random'].indexOf(m) + 1) % 3]),
@@ -240,29 +632,49 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       const n = sleepChoices[(sleepChoices.indexOf(sleepMinutes) + 1) % sleepChoices.length];
       setSleepMinutes(n); setSleepAt(n ? Date.now() + n * 60000 : 0);
     },
-  }), [albumId, albumTitle, track, position, total, playing, current, duration, rate, mode, sound, sleepMinutes, error, open, continueAlbum, next, previous, stop, music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic]);
+    cycleCrossfade: () => setCrossfade(c => crossfadeChoices[(crossfadeChoices.indexOf(c) + 1) % crossfadeChoices.length]),
+  }), [albumId, albumTitle, track, tags, upNext, queue, position, total, playing, current, duration, rate, mode, sound, sleepMinutes, crossfade, error, open, continueAlbum, enqueueNext, enqueueEnd, removeQueued, playQueued, clearQueue, next, previous, stop, stopFade, music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic]);
+
+  const audioProps = (slot: 0 | 1) => ({
+    preload: 'metadata' as const,
+    onPlay: () => { if (activeSlot.current === slot) setPlaying(true); },
+    onPause: () => { if (activeSlot.current === slot) { setPlaying(false); save(); } },
+    onEnded: () => { if (activeSlot.current === slot) ended(); },
+    onTimeUpdate: (e: React.SyntheticEvent<HTMLAudioElement>) => { if (activeSlot.current === slot) handleActiveTimeUpdate(e.currentTarget); },
+    onDurationChange: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      if (activeSlot.current === slot) setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0);
+    },
+    onError: () => { if (activeSlot.current === slot) setError('音频无法播放'); },
+  });
 
   return <Context.Provider value={engine}>
-    <audio ref={audio} preload="metadata"
-      onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); save(); }} onEnded={ended}
-      onTimeUpdate={e => setCurrent(e.currentTarget.currentTime)} onDurationChange={e => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
-      onError={() => setError('音频无法播放')} />
+    <audio ref={slot0} {...audioProps(0)} />
+    <audio ref={slot1} {...audioProps(1)} />
     {children}
   </Context.Provider>;
 }
 
 const modeLabel: Record<Mode, string> = { list: '列表循环', single: '单曲循环', random: '随机播放' };
 
-// 曲目标签：艺人、专辑、风格，以及下载音乐时写进文件的 Last.fm 听众、播放、重播率。
-type Tags = { has_cover?: boolean; artist?: string; album?: string; genre?: string; lastfm_listeners?: number; lastfm_playcount?: number; lastfm_replay?: number;
-  source_views?: number; source_likes?: number; release_date?: string; download_date?: string };
+// 曲目标签：艺人、专辑、风格，以及下载音乐时写进文件的 Last.fm 听众、播放、重播率与来源播放/点赞。
+export type TrackTags = { has_cover?: boolean; artist?: string; album?: string; genre?: string; lastfm_listeners?: number; lastfm_playcount?: number; lastfm_replay?: number;
+  lastfm_album?: string; source_views?: number; source_likes?: number; source_url?: string; release_date?: string; download_date?: string };
+
+export function formatMetricCount(value?: number): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+  const abs = Math.abs(value);
+  if (abs >= 1e8) return `${Number((value / 1e8).toFixed(2))}亿`;
+  if (abs >= 1e4) return `${Number((value / 1e4).toFixed(1))}万`;
+  return Math.round(value).toLocaleString();
+}
+
 export function useTrackTags(id?: string) {
-  const [tags, setTags] = useState<Tags>({});
+  const [tags, setTags] = useState<TrackTags>({});
   useEffect(() => {
     setTags({});
     if (!id) return;
     const controller = new AbortController();
-    api<Tags>(`/api/media/audio/metadata?path=${encodeURIComponent(id)}`, { signal: controller.signal }).then(setTags).catch(() => undefined);
+    api<TrackTags>(`/api/media/audio/metadata?path=${encodeURIComponent(id)}`, { signal: controller.signal }).then(setTags).catch(() => undefined);
     return () => controller.abort();
   }, [id]);
   return tags;
@@ -276,7 +688,6 @@ export function AudioBar({ onOpen }: { onOpen(): void }) {
 
 function CompactAudioBar({ onOpen }: { onOpen(): void }) {
   const e = useAudio();
-  const tags = useTrackTags(e?.track?.id);
   const bar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = bar.current; if (!element) return;
@@ -285,11 +696,12 @@ function CompactAudioBar({ onOpen }: { onOpen(): void }) {
     return () => { observer.disconnect(); document.documentElement.style.removeProperty('--audio-bar-height'); };
   }, [!!e?.track]);
   if (!e?.track) return null;
+  const tags = e.tags;
   const tagLine = [tags.artist, tags.genre?.split(';').slice(0, 3).map(t => t.trim()).join(' · '), tags.lastfm_replay ? `重播 ${tags.lastfm_replay.toFixed(1)}` : '']
     .filter(Boolean).join('  ·  ');
   const tip = [tags.album ? `专辑《${tags.album}》` : '', tags.genre ? `风格：${tags.genre}` : '',
-    tags.lastfm_listeners ? `Last.fm：听众 ${tags.lastfm_listeners}，播放 ${tags.lastfm_playcount}${tags.lastfm_replay ? `，听过的人平均听 ${tags.lastfm_replay.toFixed(1)} 遍` : ''}` : '',
-    tags.source_views ? `来源：播放 ${tags.source_views}${tags.source_likes ? `，点赞 ${tags.source_likes}` : ''}` : '',
+    tags.lastfm_listeners ? `Last.fm：听众 ${formatMetricCount(tags.lastfm_listeners)}，播放 ${formatMetricCount(tags.lastfm_playcount)}${tags.lastfm_replay ? `，听过的人平均听 ${tags.lastfm_replay.toFixed(1)} 遍` : ''}` : '',
+    tags.source_views ? `来源：播放 ${formatMetricCount(tags.source_views)}${tags.source_likes ? `，点赞 ${formatMetricCount(tags.source_likes)}` : ''}` : '',
     tags.release_date ? `发布 ${tags.release_date}${tags.download_date ? `  ·  下载 ${tags.download_date}` : ''}` : '',
     `${e.albumTitle}（${e.position + 1}/${e.total}）`].filter(Boolean).join('\n');
   const ModeIcon = e.mode === 'single' ? IconRepeatOne : e.mode === 'random' ? IconShuffle : IconRepeatList;
@@ -310,8 +722,41 @@ function CompactAudioBar({ onOpen }: { onOpen(): void }) {
       <ViewerIconButton tooltip="up" label="前进 30 秒" onClick={() => e.seekBy(30)}><IconForward30 /></ViewerIconButton>
       <ViewerIconButton tooltip="up" active={e.rate !== 1} badge={e.rate !== 1 ? `${e.rate}×` : undefined} label={`倍速：${e.rate}× (点击切换)`} onClick={e.cycleRate}><IconSpeed /></ViewerIconButton>
       <ViewerIconButton tooltip="up" active={e.mode !== 'list'} label={`模式：${modeLabel[e.mode]} (点击切换)`} onClick={e.cycleMode}><ModeIcon /></ViewerIconButton>
+      <ViewerIconButton tooltip="up" active={e.crossfade > 0} badge={e.crossfade > 0 ? `${e.crossfade}s` : undefined} label={e.crossfade > 0 ? `音乐淡入淡出衔接：${e.crossfade} 秒 (点击切换)` : '音乐淡入淡出衔接：关 (点击开启)'} onClick={e.cycleCrossfade}><IconCrossfade /></ViewerIconButton>
+      {e.queue.length > 0 ? <ViewerIconButton tooltip="up" active badge={String(e.queue.length)} label={`待播队列：${e.queue.length} 首 (点击查看)`} onClick={onOpen}><IconQueue /></ViewerIconButton> : null}
       <ViewerIconButton tooltip="up" active={e.sleepMinutes > 0} badge={e.sleepMinutes ? `${e.sleepMinutes}m` : undefined} label={e.sleepMinutes ? `定时关闭：${e.sleepMinutes} 分钟后` : '定时关闭'} onClick={e.cycleSleep}><IconSleep /></ViewerIconButton>
       <ViewerIconButton tooltip="up" label="停止并收起" onClick={() => e.stop()}><IconStop /></ViewerIconButton>
     </div>
   </div>;
+}
+
+/** 列表曲目行共用的「下一首播放」插播按钮。 */
+export function QueueTrackButton({ track, albumId, albumTitle, engine }: { track: Track; albumId?: string; albumTitle?: string; engine?: Engine }) {
+  const [added, setAdded] = useState(false);
+  useEffect(() => {
+    if (!added) return;
+    const t = window.setTimeout(() => setAdded(false), 1200);
+    return () => window.clearTimeout(t);
+  }, [added]);
+  if (!engine) return null;
+  return <ViewerIconButton
+    active={added}
+    label={added ? '已加入下一首播放' : '下一首播放'}
+    onClick={() => { engine.enqueueNext(track, albumId, albumTitle); setAdded(true); }}
+  ><IconQueueAdd /></ViewerIconButton>;
+}
+
+/** 格式化音频扩展名为大写规格标（如 .flac -> FLAC）。 */
+export const formatTrackExt = (ext?: string) => (ext ? ext.replace(/^\./, '').toUpperCase() : '');
+
+/** 列表曲目行共用的音频格式与已记录时长标签。 */
+export function TrackMetaBadges({ track }: { track?: Track }) {
+  if (!track) return null;
+  const ext = formatTrackExt(track.ext);
+  const dur = track.duration > 0 ? formatTime(track.duration) : '';
+  if (!ext && !dur) return null;
+  return <span className="track-meta-badges">
+    {ext ? <span className="track-ext-badge">{ext}</span> : null}
+    {dur ? <span className="track-duration-label">{dur}</span> : null}
+  </span>;
 }

@@ -47,7 +47,7 @@ func TestDeviceOperationsRequireNativeHost(t *testing.T) {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
 			}
 			if tc.want == 403 {
-				for _, action := range []string{"deploy", "manga/plan", "manga/start", "pause"} {
+				for _, action := range []string{"deploy", "manga/plan", "manga/start", "media/plan", "media/start", "pause"} {
 					req.Method = "POST"
 					req.URL.Path = "/api/devices/" + action
 					req.Body = http.NoBody
