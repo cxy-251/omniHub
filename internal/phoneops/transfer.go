@@ -718,7 +718,7 @@ func transferSmallBatch(ctx context.Context, r Remote, pusher Pusher, p *Transfe
 	checkSB.WriteString(SafeDirs(p.Target, dstRelDir, true))
 	for k, f := range batch {
 		dst := path.Join(dstDir, path.Base(f.Rel))
-		checkSB.WriteString(fmt.Sprintf("if test -e %s; then test -f %s && test ! -L %s || exit 40; h=$(sha256sum %s) || exit 48; set -- $h; printf '%d\\t%%s\\n' \"$1\"; fi\n", Quote(dst), Quote(dst), Quote(dst), Quote(dst), k))
+		checkSB.WriteString(fmt.Sprintf("if test -e %s; then test -f %s && test ! -L %s || { echo %s >&2; exit 40; }; h=$(sha256sum %s) || { echo %s >&2; exit 48; }; set -- $h; printf '%d\\t%%s\\n' \"$1\"; fi\n", Quote(dst), Quote(dst), Quote(dst), Quote("目标路径异常: "+f.Rel), Quote(dst), Quote("校验失败: "+f.Rel), k))
 	}
 	checkSB.WriteString("echo " + transferEndMark + "\n")
 	out, err := r.Shell(ctx, checkSB.String())
@@ -771,11 +771,11 @@ func transferSmallBatch(ctx context.Context, r Remote, pusher Pusher, p *Transfe
 			base := path.Base(f.Rel)
 			srcFile := path.Join(stageDir, base)
 			dstFile := path.Join(dstDir, base)
-			pubSB.WriteString("test -f " + Quote(srcFile) + " && test ! -L " + Quote(srcFile) + " || exit 43\n")
-			pubSB.WriteString(fmt.Sprintf("test \"$(stat -c %%s %s 2>/dev/null || echo -1)\" = %d || exit 44\n", Quote(srcFile), f.Size))
-			pubSB.WriteString("test ! -L " + Quote(dstFile) + " && test ! -e " + Quote(dstFile) + " || exit 45\n")
-			pubSB.WriteString("mv -n " + Quote(srcFile) + " " + Quote(dstFile) + " && test ! -e " + Quote(srcFile) + " || exit 46\n")
-			pubSB.WriteString(fmt.Sprintf("h=$(sha256sum %s) || exit 48; set -- $h; printf '%d\\t%%s\\n' \"$1\"\n", Quote(dstFile), k))
+			pubSB.WriteString("test -f " + Quote(srcFile) + " && test ! -L " + Quote(srcFile) + " || { echo " + Quote("暂存文件缺失: "+f.Rel) + " >&2; exit 43; }\n")
+			pubSB.WriteString(fmt.Sprintf("test \"$(stat -c %%s %s 2>/dev/null || echo -1)\" = %d || { echo %s >&2; exit 44; }\n", Quote(srcFile), f.Size, Quote("暂存长度不符: "+f.Rel)))
+			pubSB.WriteString("test ! -L " + Quote(dstFile) + " && test ! -e " + Quote(dstFile) + " || { echo " + Quote("目标已存在或为链接: "+f.Rel) + " >&2; exit 45; }\n")
+			pubSB.WriteString("mv -n " + Quote(srcFile) + " " + Quote(dstFile) + " && test ! -e " + Quote(srcFile) + " || { echo " + Quote("移动发布失败: "+f.Rel) + " >&2; exit 46; }\n")
+			pubSB.WriteString(fmt.Sprintf("h=$(sha256sum %s) || { echo %s >&2; exit 48; }; set -- $h; printf '%d\\t%%s\\n' \"$1\"\n", Quote(dstFile), Quote("哈希失败: "+f.Rel), k))
 		}
 		pubSB.WriteString("rm -rf " + Quote(stageDir) + "\n")
 		pubSB.WriteString("echo " + transferEndMark + "\n")
@@ -817,8 +817,8 @@ func transferSmallBatch(ctx context.Context, r Remote, pusher Pusher, p *Transfe
 				return fmt.Errorf("回收前来源变化，保留本机文件：%s", f.Rel)
 			}
 			dstFile := path.Join(dstDir, path.Base(f.Rel))
-			verifySB.WriteString("test -f " + Quote(dstFile) + " && test ! -L " + Quote(dstFile) + " || exit 47\n")
-			verifySB.WriteString(fmt.Sprintf("h=$(sha256sum %s) || exit 48; set -- $h; printf '%d\\t%%s\\n' \"$1\"\n", Quote(dstFile), k))
+			verifySB.WriteString("test -f " + Quote(dstFile) + " && test ! -L " + Quote(dstFile) + " || { echo " + Quote("回收前校验缺失: "+f.Rel) + " >&2; exit 47; }\n")
+			verifySB.WriteString(fmt.Sprintf("h=$(sha256sum %s) || { echo %s >&2; exit 48; }; set -- $h; printf '%d\\t%%s\\n' \"$1\"\n", Quote(dstFile), Quote("回收前哈希失败: "+f.Rel), k))
 		}
 		verifySB.WriteString("echo " + transferEndMark + "\n")
 		vOut, err := r.Shell(ctx, verifySB.String())

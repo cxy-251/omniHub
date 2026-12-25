@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -176,6 +177,7 @@ func (d *deviceOperations) note(s string) {
 	if len(d.status.Logs) > 120 {
 		d.status.Logs = d.status.Logs[len(d.status.Logs)-120:]
 	}
+	log.Printf("deviceops: %s", s)
 }
 func (d *deviceOperations) close() {
 	d.mu.Lock()
@@ -201,7 +203,21 @@ func (d *deviceOperations) readTransferPlan() (*phoneops.TransferPlan, error) {
 	err := readJSONFile(filepath.Join(d.dir, "transfer-plan.json"), &p)
 	return &p, err
 }
+func (d *deviceOperations) readTransferPlanFor(category string) (*phoneops.TransferPlan, error) {
+	if category != "" {
+		var p phoneops.TransferPlan
+		if err := readJSONFile(filepath.Join(d.dir, "transfer-plan-"+category+".json"), &p); err == nil {
+			return &p, nil
+		}
+	}
+	return d.readTransferPlan()
+}
 func (d *deviceOperations) saveTransferPlan(p *phoneops.TransferPlan) error {
+	if p.Category != "" {
+		if err := writeJSONAtomic(d.dir, "transfer-plan-"+p.Category+".json", p); err != nil {
+			return err
+		}
+	}
 	return writeJSONAtomic(d.dir, "transfer-plan.json", p)
 }
 func readJSONFile(path string, out any) error {
@@ -809,7 +825,7 @@ func (r *Router) planDeviceMedia(ctx context.Context, in deviceInput) error {
 		RemoveSource:  in.RemoveSource,
 		Files:         files,
 	}
-	if previous, e := d.readTransferPlan(); e == nil && sameTransferSelection(previous, p) {
+	if previous, e := d.readTransferPlanFor(spec.ID); e == nil && sameTransferSelection(previous, p) {
 		p.ID, p.Files = previous.ID, previous.Files
 	}
 	d.note(fmt.Sprintf("检查手机目标与空间：%d 个%s文件", len(files), spec.Label))
@@ -828,7 +844,10 @@ func (r *Router) planDeviceMedia(ctx context.Context, in deviceInput) error {
 
 func (r *Router) runDeviceMedia(ctx context.Context, in deviceInput) error {
 	d := r.deviceOps
-	p, err := d.readTransferPlan()
+	p, err := d.readTransferPlanFor(in.Category)
+	if err != nil || p.ID != in.PlanID {
+		p, err = d.readTransferPlan()
+	}
 	if err != nil {
 		return errors.New("请先检查迁移计划")
 	}

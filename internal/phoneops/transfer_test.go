@@ -286,5 +286,37 @@ func TestRunTransferConflictAndSpaceGuards(t *testing.T) {
 	}
 }
 
+func TestADBShellStreamsLargeScriptsViaStdin(t *testing.T) {
+	binDir := t.TempDir()
+	adb := filepath.Join(binDir, "adb")
+	// Mock adb: fail like Android adbd when inline shell script exceeds 65KB; execute stdin when `sh -s` is used.
+	script := `#!/bin/sh
+if [ "$1" = "-s" ]; then shift 2; fi
+if [ "$1" = "shell" ] && [ "$2" = "-T" ]; then
+  if [ "$3" = "sh" ] && [ "$4" = "-s" ]; then
+    exec sh -s
+  fi
+  if [ "${#3}" -gt 65000 ]; then
+    echo "error: closed" >&2
+    exit 1
+  fi
+  exec sh -c "$3"
+fi
+exit 1
+`
+	if err := os.WriteFile(adb, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := ADB{Path: adb, Serial: "dev1"}
+	large := strings.Repeat("echo ok\n", 12000) // ~96 KB > 65 KB
+	out, err := a.Shell(context.Background(), large)
+	if err != nil {
+		t.Fatalf("large ADB.Shell failed: %v", err)
+	}
+	if strings.Count(string(out), "ok") != 12000 {
+		t.Fatalf("unexpected output line count: %d", strings.Count(string(out), "ok"))
+	}
+}
+
 var _ io.Reader = (*bytes.Reader)(nil)
 var _ = exec.ErrNotFound

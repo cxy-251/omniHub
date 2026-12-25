@@ -44,7 +44,7 @@ func Token(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeTo
 type cappedOutput struct{ bytes.Buffer }
 
 func (b *cappedOutput) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > 1<<20 {
+	if b.Len()+len(p) > 8<<20 {
 		return 0, errors.New("命令输出超过限制")
 	}
 	return b.Buffer.Write(p)
@@ -60,25 +60,37 @@ func command(ctx context.Context, program string, args []string, input io.Reader
 	cmd.Stdout = &out
 	cmd.Stderr = &errout
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w：%s", err, strings.TrimSpace(errout.String()))
+		msg := strings.TrimSpace(errout.String())
+		if msg == "" {
+			msg = strings.TrimSpace(out.String())
+		}
+		return nil, fmt.Errorf("%w：%s", err, msg)
 	}
 	return bytes.ReplaceAll(out.Bytes(), []byte("\r\n"), []byte("\n")), nil
 }
-func (a ADB) Run(ctx context.Context, args ...string) ([]byte, error) {
+func (a ADB) runInput(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
 	if a.Serial != "" {
 		args = append([]string{"-s", a.Serial}, args...)
 	}
-	return command(ctx, a.Path, args, nil)
+	return command(ctx, a.Path, args, input)
+}
+func (a ADB) Run(ctx context.Context, args ...string) ([]byte, error) {
+	return a.runInput(ctx, nil, args...)
 }
 func (a ADB) Shell(ctx context.Context, script string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	// Android adbd rejects inline shell service strings around 64 KiB ("error: closed");
+	// stream larger scripts via stdin to `sh -s`.
+	if len(script) > 16384 {
+		return a.runInput(ctx, strings.NewReader(script+"\n"), "shell", "-T", "sh", "-s")
+	}
 	return a.Run(ctx, "shell", "-T", script)
 }
 func (a ADB) Append(ctx context.Context, script string, r io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	_, err := command(ctx, a.Path, []string{"-s", a.Serial, "shell", "-T", script}, r)
+	_, err := a.runInput(ctx, r, "shell", "-T", script)
 	return err
 }
 func (a ADB) Push(ctx context.Context, files []string, remoteDir string) error {
