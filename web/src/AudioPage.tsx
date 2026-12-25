@@ -32,7 +32,7 @@ function MusicPane({ artist }: { artist?: Artist }) {
     return () => controller.abort();
   }, [artist?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const scope = album?.id ?? artist?.id ?? '';
-  const paged = usePaged<Track>(scope ? `/api/media/audio/tracks?${new URLSearchParams({ path: scope, ...(review ? { lyrics: 'unsynced' } : {}) })}` : '', 100);
+  const paged = usePaged<Track>(scope ? `/api/media/audio/tracks?${new URLSearchParams({ path: scope, ...(review ? { lyrics: 'unsynced' } : {}), rev: String(engine?.musicCatalogVersion ?? 0) })}` : '', 100);
   if (!artist) return <p className="text-sm text-muted">还没有音乐（在桌面端「下载 → 音乐」下载，移入资源库后在这里）</p>;
   const singles = sections[0]?.count ?? 0;
   const albums = sections.slice(1);

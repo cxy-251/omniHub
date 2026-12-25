@@ -106,7 +106,7 @@ func (d *DB) CreateMusicTrash(ctx context.Context, t MusicTrash) error {
 
 // UpdateMusicTrash preserves recovery details, including partially completed batches.
 func (d *DB) UpdateMusicTrash(ctx context.Context, id, receipts, status, message string) error {
-	if status != "trashed" && status != "partial" && status != "failed" && status != "restored" {
+	if status != "trashed" && status != "partial" && status != "failed" && status != "restored" && status != "purged" {
 		return errors.New("invalid trash status")
 	}
 	_, err := d.db.ExecContext(ctx, "UPDATE music_trash SET receipts=?,status=?,error=? WHERE id=?", receipts, status, message, id)

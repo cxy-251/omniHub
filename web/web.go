@@ -36,6 +36,9 @@ func Handler() http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/vendor/") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Referrer-Policy", "no-referrer")
+			if strings.HasPrefix(r.URL.Path, "/vendor/fonts/") && strings.HasSuffix(r.URL.Path, ".woff2") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			assets.ServeHTTP(w, r)
 			return
 		}

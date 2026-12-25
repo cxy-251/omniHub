@@ -148,3 +148,69 @@ func TestMusicChoicesAndRecycleBoundaries(t *testing.T) {
 		t.Fatal("read-only operation changed media")
 	}
 }
+
+func TestMusicPurgeBoundaries(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "desktop-data"))
+	state, err := userstate.Open(filepath.Join(base, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	authDB, err := auth.OpenDB(filepath.Join(base, "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authDB.Close()
+
+	trashDir := filepath.Join(base, "desktop-data/Trash")
+	if err := os.MkdirAll(filepath.Join(trashDir, "files"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(trashDir, "info"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	orig := filepath.Join(base, "lib/media_library/audio/music/A/s.opus")
+	if err := os.WriteFile(filepath.Join(trashDir, "files/s.opus"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trashDir, "info/s.opus.trashinfo"), []byte("[Trash Info]\nPath="+orig+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec := userstate.MusicTrash{
+		ID: "rec1", UserID: 1, TrackID: "lib1:media_library/audio/music/A/s.opus",
+		Title: "s", Artist: "A", LibraryRoot: filepath.Join(base, "lib"),
+	}
+	if err := state.CreateMusicTrash(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	receipts := `[{"original":` + `"` + orig + `","directory":"` + trashDir + `","name":"s.opus"}]`
+	if err := state.UpdateMusicTrash(context.Background(), "rec1", receipts, "trashed", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	router := &Router{authDB: authDB, userState: state, audioMetadata: audio.NewMetadataCache()}
+	call := func(user *auth.User, body any) *httptest.ResponseRecorder {
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/media/audio/music/purge", bytes.NewReader(data))
+		req = req.WithContext(context.WithValue(req.Context(), auth.UserContextKey, user))
+		res := httptest.NewRecorder()
+		router.handleMusic(res, req)
+		return res
+	}
+	admin := &auth.User{ID: 1, Role: auth.RoleAdmin, Level: auth.LevelAdmin}
+	reader := &auth.User{ID: 2, Role: auth.RoleUser, Level: 10}
+	if r := call(reader, map[string]string{"id": "rec1"}); r.Code != 403 {
+		t.Fatalf("non-admin purge returned %d", r.Code)
+	}
+	if r := call(admin, map[string]string{"id": "rec1"}); r.Code != 200 {
+		t.Fatalf("admin purge returned %d: %s", r.Code, r.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(trashDir, "files/s.opus")); !os.IsNotExist(err) {
+		t.Fatal("trashed file still present after purge")
+	}
+	left, err := state.MusicTrashRecords(context.Background(), 1)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("purged record still active: %+v %v", left, err)
+	}
+}

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, post, request } from './api';
-import { store, stored } from './ui';
+import { notify, store, stored } from './ui';
 import { MusicRatingButtons } from './MusicFeedback';
 import { audioCoverURL } from './MusicCover';
 import { useHash } from './useHash';
@@ -58,6 +58,7 @@ export type Engine = {
   music: MusicState; musicVersion: number; musicCatalogVersion: number;
   refreshMusic(catalog?: boolean): Promise<void>;
   rateMusic(id: string, rating: number): Promise<void>;
+  trashMusic(id: string): Promise<void>;
 };
 
 const Context = createContext<Engine | undefined>(undefined);
@@ -510,18 +511,45 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     setMusic(data); setMusicVersion(v => v + 1);
     if (catalog) setMusicCatalogVersion(v => v + 1);
     const s = state.current;
-    if (!isMusicTrack(s.track?.id) || playingQueueRef.current) return;
+    if (!isMusicTrack(s.track?.id) || playingQueueRef.current || !s.albumId || s.albumId === s.track?.id) return;
     const id = s.track!.id;
-    const response = await request(`/api/media/audio/tracks?${new URLSearchParams({ path: s.albumId, locate: id, limit: '1' })}`);
-    const rows = await response.json() as Track[];
-    if (state.current.track?.id !== id) return;
-    setTotal(Number(response.headers.get('X-Total-Count') ?? 0));
-    if (rows[0]) setPosition(rows[0].index - 1); else stop();
-  }, [stop]);
+    try {
+      const response = await request(`/api/media/audio/tracks?${new URLSearchParams({ path: s.albumId, locate: id, limit: '1' })}`);
+      const rows = await response.json() as Track[];
+      if (state.current.track?.id !== id) return;
+      if (rows[0]) {
+        setTotal(Number(response.headers.get('X-Total-Count') ?? 0));
+        setPosition(rows[0].index - 1);
+      }
+    } catch {
+      // 被动同步目录状态失败时不打断当前播放。
+    }
+  }, []);
   const rateMusic = useCallback(async (id: string, rating: number) => {
     try { await post('/api/media/audio/music/rating', { id, rating }); await refreshMusic(); }
     catch (e) { setError((e as Error).message); throw e; }
   }, [refreshMusic]);
+  const trashMusic = useCallback(async (id: string) => {
+    try {
+      if ((music.ratings[id] ?? 0) !== -1) {
+        await post('/api/media/audio/music/rating', { id, rating: -1 });
+      }
+      const result = await post<{ moved: string[]; failed: { id: string; error: string }[] }>('/api/media/audio/music/trash', { ids: [id] });
+      if (result.failed?.length) {
+        throw new Error(result.failed[0].error || '移到回收站失败');
+      }
+      if (state.current.track?.id === id) {
+        if (state.current.total > 1 || queueRef.current.length > 0) next();
+        else stop(true);
+      }
+      await refreshMusic(true);
+      notify('已移到系统回收站，可在「回收记录」恢复或彻底删除');
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      throw e;
+    }
+  }, [music.ratings, next, refreshMusic, stop]);
   useEffect(() => { if (isMusicTrack(track?.id)) void refreshMusic().catch(() => undefined); }, [track?.id, refreshMusic]);
 
   // 启动时恢复上次的专辑与分集（暂停状态）。
@@ -616,7 +644,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       }
     },
     open, continueAlbum, enqueueNext, enqueueEnd, removeQueued, playQueued, clearQueue, next, previous, stop,
-    music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic,
+    music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic, trashMusic,
     toggle: () => {
       const a = activeAudio();
       if (!a) return;
@@ -633,7 +661,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       setSleepMinutes(n); setSleepAt(n ? Date.now() + n * 60000 : 0);
     },
     cycleCrossfade: () => setCrossfade(c => crossfadeChoices[(crossfadeChoices.indexOf(c) + 1) % crossfadeChoices.length]),
-  }), [albumId, albumTitle, track, tags, upNext, queue, position, total, playing, current, duration, rate, mode, sound, sleepMinutes, crossfade, error, open, continueAlbum, enqueueNext, enqueueEnd, removeQueued, playQueued, clearQueue, next, previous, stop, stopFade, music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic]);
+  }), [albumId, albumTitle, track, tags, upNext, queue, position, total, playing, current, duration, rate, mode, sound, sleepMinutes, crossfade, error, open, continueAlbum, enqueueNext, enqueueEnd, removeQueued, playQueued, clearQueue, next, previous, stop, stopFade, music, musicVersion, musicCatalogVersion, refreshMusic, rateMusic, trashMusic]);
 
   const audioProps = (slot: 0 | 1) => ({
     preload: 'metadata' as const,

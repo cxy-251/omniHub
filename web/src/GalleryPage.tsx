@@ -4,7 +4,7 @@ import { usePaged } from './paged';
 import MasonryGrid from './MasonryGrid';
 import ChannelBar from './ChannelBar';
 import { mangaHandlesKeyboard } from './mangaState';
-import { feedPath, feedQuery, newSeed, restore, sendEvent, trash, useGroups, useLiked } from './feed';
+import { feedPath, feedQuery, newSeed, purge, restore, sendEvent, trash, useGroups, useLiked } from './feed';
 import {
   chip,
   divider,
@@ -102,6 +102,7 @@ export default function GalleryPage({ active, isAdmin, loggedIn = false }: { act
       isAdmin={isAdmin} loggedIn={loggedIn}
       onLike={() => { const p = paged.item(open); if (p) liked.toggle(p); }}
       onTrash={() => { const p = paged.item(open); if (!p) return Promise.resolve(); return (channel === 'hidden' ? restore('gallery', p.id) : trash('gallery', p.id)).then(() => setReload(n => n + 1)); }}
+      onPurge={channel === 'hidden' ? () => { const p = paged.item(open); if (!p) return Promise.resolve(); return purge('gallery', p.id).then(() => setReload(n => n + 1)); } : undefined}
       onIndex={setOpen} onClose={() => { exitBrowserFullscreen(); setOpen(undefined); }} /> : null}
   </section>;
 }
@@ -109,12 +110,13 @@ export default function GalleryPage({ active, isAdmin, loggedIn = false }: { act
 // Viewer：原图查看。先显示缩略图，原图到达后替换；←/→ 翻页，Z 点赞，Delete 按两次移到回收站，Esc 或鼠标右键关闭（放大时 Esc 先复位）。
 // 滚轮/双指缩放、双击放大、拖动平移，+/-/0 键缩放与复位；⤓ 下载原图（原文件名）。
 // 行为上报：停留 0.6 秒以上记为看过；离开时 1 秒内划走算 skip，停留 4 秒以上算 dwell。
-function Viewer({ index, total, photo, prevPhoto, nextPhoto, liked, restoring, isAdmin, loggedIn, onLike, onTrash, onIndex, onClose }: {
-  index: number; total: number; photo?: Photo; prevPhoto?: Photo; nextPhoto?: Photo; liked: boolean; restoring: boolean; isAdmin: boolean; loggedIn: boolean; onLike(): void; onTrash(): Promise<void>; onIndex(i: number): void; onClose(): void;
+function Viewer({ index, total, photo, prevPhoto, nextPhoto, liked, restoring, isAdmin, loggedIn, onLike, onTrash, onPurge, onIndex, onClose }: {
+  index: number; total: number; photo?: Photo; prevPhoto?: Photo; nextPhoto?: Photo; liked: boolean; restoring: boolean; isAdmin: boolean; loggedIn: boolean; onLike(): void; onTrash(): Promise<void>; onPurge?: () => Promise<void>; onIndex(i: number): void; onClose(): void;
 }) {
   const [loaded, setLoaded] = useState('');
   const [notice, setNotice] = useState('');
   const [armed, setArmed] = useState(false);
+  const [purgeArmed, setPurgeArmed] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(() => stored('omnihub.viewer.controls', true));
   const [fsPref, setFsPref] = useState(getViewerFullscreenPref);
   const [fillMode, setFillMode] = useState<'contain' | 'cover'>(() => stored('omnihub.gallery.fill', 'contain'));
@@ -155,11 +157,21 @@ function Viewer({ index, total, photo, prevPhoto, nextPhoto, liked, restoring, i
   useEffect(() => () => finish(), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!notice) return; const t = window.setTimeout(() => setNotice(''), 2500); return () => window.clearTimeout(t); }, [notice]);
   useEffect(() => { if (!armed) return; const t = window.setTimeout(() => setArmed(false), 3000); return () => window.clearTimeout(t); }, [armed]);
+  useEffect(() => { if (!purgeArmed) return; const t = window.setTimeout(() => setPurgeArmed(false), 3000); return () => window.clearTimeout(t); }, [purgeArmed]);
+  useEffect(() => { setArmed(false); setPurgeArmed(false); }, [photo?.id]);
   const doTrash = () => {
     if (!photo || !isAdmin) return;
+    setPurgeArmed(false);
     if (!armed) { setArmed(true); setNotice(restoring ? '再点一次从回收站恢复' : '再点一次移到回收站'); return; }
     setArmed(false); shown.current = undefined;
-    onTrash().then(() => setNotice(restoring ? '已恢复' : '已移到回收站，可在「🗑 回收站」里恢复')).catch((e: Error) => setNotice(e.message));
+    onTrash().then(() => setNotice(restoring ? '已恢复' : '已移到回收站，可在「🗑 回收站」恢复或彻底删除')).catch((e: Error) => setNotice(e.message));
+  };
+  const doPurge = () => {
+    if (!photo || !isAdmin || !onPurge) return;
+    setArmed(false);
+    if (!purgeArmed) { setPurgeArmed(true); setNotice('再点一次彻底删除（不可恢复）'); return; }
+    setPurgeArmed(false); shown.current = undefined;
+    onPurge().then(() => setNotice('已彻底删除')).catch((e: Error) => setNotice(e.message));
   };
   const goPrev = () => { if (index > 0) onIndex(index - 1); };
   const goNext = () => { if (index < total - 1) onIndex(index + 1); };
@@ -202,11 +214,11 @@ function Viewer({ index, total, photo, prevPhoto, nextPhoto, liked, restoring, i
     onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}
     className="fixed inset-y-0 left-0 z-50 overflow-hidden text-white select-none transition-colors duration-75"
     style={{ right: 'var(--manga-dock, 0px)', backgroundColor: `rgba(0, 0, 0, ${bgAlpha})` }}>
-    {controlsVisible ? <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 pb-6">
+    {controlsVisible ? <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 pb-6" onClick={e => e.stopPropagation()}>
       <p className="min-w-0 flex-1 truncate text-sm font-medium drop-shadow">{index + 1} / {total}{photo ? ` · ${photo.width}×${photo.height}` : ''}</p>
-      {notice ? <span className={`text-sm ${armed ? 'font-bold text-[#ff7b72]' : 'text-[#3fb950]'}`}>{notice}</span> : null}
       {loggedIn ? <ViewerIconButton label={liked ? '取消点赞 (Z)' : '点赞 (Z)'} active={liked} onClick={onLike}><IconHeart filled={liked} /></ViewerIconButton> : null}
-      {isAdmin ? <ViewerIconButton label={restoring ? (armed ? '确认从回收站恢复' : '从回收站恢复 (Delete×2)') : (armed ? '确认移到回收站' : '移到回收站 (Delete×2)')} danger={armed} onClick={doTrash}>{restoring ? <IconRestore /> : <IconTrash />}</ViewerIconButton> : null}
+      {isAdmin ? <ViewerIconButton label={restoring ? (armed ? '确认从回收站恢复' : '从回收站恢复') : (armed ? '确认移到回收站' : '移到回收站 (Delete×2)')} danger={!restoring && armed} active={restoring && armed} onClick={doTrash}>{restoring ? <IconRestore /> : <IconTrash />}</ViewerIconButton> : null}
+      {isAdmin && restoring && onPurge ? <ViewerIconButton label={purgeArmed ? '确认彻底删除（不可恢复）' : '彻底删除（点两次）'} danger={purgeArmed} onClick={doPurge}><IconTrash /></ViewerIconButton> : null}
       {photo ? <ViewerIconLink label="下载原图" href={`/api/media/gallery/original?${query(photo)}&download=1`} download={photo.filename}><IconDownload /></ViewerIconLink> : null}
       <ViewerIconButton label={slideMotion ? '关闭左右滑动效（照片独立设置）' : '开启左右滑动效（照片独立设置）'} active={slideMotion} onClick={() => setSlideMotion(v => !v)}><IconMotion /></ViewerIconButton>
       <ViewerIconButton label={fillMode === 'cover' ? '切换为完整适应' : '切换为裁切铺满'} active={fillMode === 'cover'} onClick={() => setFillMode(m => m === 'contain' ? 'cover' : 'contain')}>{fillMode === 'cover' ? <IconFit /> : <IconFill />}</ViewerIconButton>
@@ -214,6 +226,9 @@ function Viewer({ index, total, photo, prevPhoto, nextPhoto, liked, restoring, i
       <ViewerIconButton label="上一张 (← / 右侧点击)" disabled={index <= 0} onClick={goPrev}><IconPrev /></ViewerIconButton>
       <ViewerIconButton label="下一张 (→ / 左侧点击)" disabled={index >= total - 1} onClick={goNext}><IconNext /></ViewerIconButton>
       <ViewerIconButton label="关闭 (Esc / 右键 / 下滑)" onClick={onClose}><IconClose /></ViewerIconButton>
+    </div> : null}
+    {notice ? <div className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-3">
+      <span className={`rounded-full bg-black/80 px-3 py-1 text-sm shadow-lg ${armed || purgeArmed ? 'font-bold text-[#ff7b72]' : 'text-[#3fb950]'}`}>{notice}</span>
     </div> : null}
     <div className="absolute inset-0 flex touch-none items-center justify-center overflow-hidden" {...zoom.handlers}
       onClick={e => {

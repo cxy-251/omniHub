@@ -3,7 +3,25 @@ import { api, request } from './api';
 import { usePaged } from './paged';
 import VirtualGrid from './VirtualGrid';
 import ChannelBar from './ChannelBar';
-import { button, chip, divider, select, store, stored } from './ui';
+import { button, chip, divider, notify, select, store, stored } from './ui';
+import './novels.css';
+
+const NOVEL_FONT_SHEETS = [
+  '/vendor/fonts/lxgw-wenkai-screen/font.css',
+  '/vendor/fonts/ma-shan-zheng/font.css',
+];
+
+function ensureNovelFontsLoaded(doc: Document = document) {
+  if (!doc.head) return;
+  for (const href of NOVEL_FONT_SHEETS) {
+    if (doc.head.querySelector(`link[data-omnihub-font="${href}"]`)) continue;
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    link.dataset.omnihubFont = href;
+    doc.head.appendChild(link);
+  }
+}
 
 // 文本页：小说（书架 + EPUB/TXT 阅读器，进度与桌面端共用）与文档（media_library/docs 目录浏览，md/rst 整篇渲染）。
 type Novel = { id: string; title: string; category: string; format: string; library_id: string; chapter_index?: number };
@@ -42,6 +60,7 @@ function Novels({ switcher }: { switcher: React.ReactNode }) {
   const [group, setGroup] = useState(() => stored('omnihub.text.group', 'standard'));
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
+  useEffect(() => ensureNovelFontsLoaded(document), []);
   useEffect(() => store('omnihub.text.category', category), [category]);
   useEffect(() => store('omnihub.text.group', group), [group]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(query.trim()), 300); return () => window.clearTimeout(t); }, [query]);
@@ -69,40 +88,66 @@ function Novels({ switcher }: { switcher: React.ReactNode }) {
   const total = showRecent ? shownRecent.length : paged.total;
   const item = (i: number) => showRecent ? shownRecent[i] : paged.item(i);
   const groupName = (g: string) => g === 'nsfw' ? 'NSFW' : g === 'standard' ? '标准' : g || '未分组';
-  return <div className="space-y-2">
-    {/* 一行：小说 | 文档 ‖ 标准 | NSFW ‖ 最近阅读 | 分类…（窄屏时单独一行）‖ 搜索 */}
+  const latestBook = !search && !showRecent ? shownRecent[0] : undefined;
+  return <div className="space-y-2.5">
+    {/* 一行：小说 | 文档 ‖ 标准 | NSFW ‖ 搜索 */}
     <div className="flex flex-wrap items-center gap-1.5">
       {switcher}
       {groups.length > 1 ? <><span className={divider} />{groups.map(g => <button key={g} className={`rounded-md px-2.5 py-0.5 text-sm ${g === currentGroup ? 'bg-panel text-primary' : 'text-muted hover:text-foreground'}`}
         onClick={() => { setGroup(g); setCategory('__recent'); }}>{groupName(g)}</button>)}</> : null}
       <span className={divider} />
-      <input className={`${select} w-44`} placeholder={`搜索${groupName(currentGroup)}书名`} value={query} onChange={e => setQuery(e.target.value)} />
+      <div className="flex items-center gap-1">
+        <input className={`${select} w-44`} placeholder={`搜索${groupName(currentGroup)}书名`} value={query} onChange={e => setQuery(e.target.value)} />
+        {query ? <button className="rounded px-1.5 py-0.5 text-xs text-muted hover:text-foreground" onClick={() => setQuery('')} title="清空搜索">✕</button> : null}
+      </div>
       {search ? <span className="text-xs text-muted">{paged.total} 本</span> : null}
     </div>
     {!search ? <ChannelBar groups={inGroup.map(c => ({ id: c.category, label: c.category.split('/').pop() || '未分类', count: c.count }))} pins={[]}
       basicItems={[{ channel: '__recent', label: '最近阅读' }]} channel={showRecent ? '__recent' : `group:${category}`} onPick={value => setCategory(value.startsWith('group:') ? value.slice(6) : '__recent')} /> : null}
+    {latestBook ? <div className="novel-resume-banner">
+      <div className="min-w-0 flex-1">
+        <p className="text-xs text-muted">上次读到 · 第 {(latestBook.chapter_index ?? 0) + 1} 章</p>
+        <p className="truncate text-sm font-medium" style={{ fontFamily: "'LXGW WenKai Screen', 'Noto Serif CJK SC', serif" }}>{latestBook.title}</p>
+      </div>
+      <button className={button} onClick={() => setBook(latestBook)}>继续阅读</button>
+    </div> : null}
     {error || paged.error ? <p className="text-sm text-danger">{error || paged.error}</p> : null}
     {showRecent && !shownRecent.length ? <p className="text-sm text-muted">{categories.length ? '还没有阅读记录（登录后才会记录进度）。从上面选一个分类。' : '没有小说。'}</p> : null}
-    <VirtualGrid total={total} minColumnWidth={130} aspect={3 / 4} extraHeight={40} render={i => {
+    <VirtualGrid total={total} minColumnWidth={142} aspect={3 / 4} extraHeight={52} gap={12} render={i => {
       const b = item(i);
-      if (!b) return <div className="h-full rounded-lg border border-line bg-panel" />;
-      return <button className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-line bg-panel text-left hover:border-primary" onClick={() => setBook(b)}>
-        <div className="relative min-h-0 flex-1">
+      if (!b) return <div className="h-full rounded-[10px] border border-line bg-panel" />;
+      return <button className="novel-cover-card" onClick={() => setBook(b)}>
+        <div className="novel-cover-art">
           <BookCover title={b.title} />
           {b.format === 'epub' ? <img className="absolute inset-0 h-full w-full object-cover" src={`/api/media/text/epub/cover?path=${encodeURIComponent(b.id)}`} alt="" loading="lazy" decoding="async" /> : null}
+          <span className="novel-format-badge">{b.format.toUpperCase()}</span>
         </div>
-        <div className="h-10 px-1.5 py-0.5"><p className="truncate text-xs">{b.title}</p>
-          <p className="truncate text-xs text-muted">{showRecent ? `读到第 ${(b.chapter_index ?? 0) + 1} 章` : search ? b.category.split('/').pop() : b.format.toUpperCase()}</p></div>
+        <div className="novel-card-meta">
+          <p className="novel-card-title">{b.title}</p>
+          <p className="novel-card-sub">{showRecent ? `读到第 ${(b.chapter_index ?? 0) + 1} 章` : search ? b.category.split('/').pop() : (b.category.split('/').pop() || b.format.toUpperCase())}</p>
+        </div>
       </button>;
     }} />
   </div>;
 }
 
-// 没有封面时按书名生成色块封面（EPUB 无封面时接口返回透明图，盖在上面不影响）。
+const COVER_PALETTES = [
+  'linear-gradient(155deg, #2b3c4d 0%, #18232e 100%)', // 青黛墨蓝
+  'linear-gradient(155deg, #3c4b39 0%, #1f291e 100%)', // 松烟竹青
+  'linear-gradient(155deg, #54322b 0%, #2d1814 100%)', // 朱砂古褐
+  'linear-gradient(155deg, #47394d 0%, #241b28 100%)', // 紫檀暗韵
+  'linear-gradient(155deg, #4b4232 0%, #262118 100%)', // 古茶宣褐
+  'linear-gradient(155deg, #2d3e3b 0%, #172120 100%)', // 苍翠黛绿
+];
+
+// 没有封面时生成线装题签风封面（EPUB 无封面时接口返回透明图，盖在上面不影响）。
 function BookCover({ title }: { title: string }) {
   let h = 0;
   for (const c of title) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return <div className="flex h-full items-center justify-center p-2 text-center text-sm font-semibold text-white/90" style={{ background: `hsl(${h % 360} 35% 28%)` }}>{title}</div>;
+  const bg = COVER_PALETTES[h % COVER_PALETTES.length];
+  return <div className="novel-spine-cover" style={{ background: bg }}>
+    <div className="novel-title-plaque">{title}</div>
+  </div>;
 }
 
 type Epub = { title: string; author: string; asset_base: string; chapters: { title: string; entry: string }[] };
@@ -111,57 +156,198 @@ type Saved = { position: { start_line: number; byte_offset: number; chapter_inde
 function BookReader({ book, onClose }: { book: Novel; onClose(): void }) {
   const [saved, setSaved] = useState<Saved>();
   const [error, setError] = useState('');
+  const look = useLook();
+  useEffect(() => {
+    ensureNovelFontsLoaded(document);
+    if (!sessionStorage.getItem('omnihub.novel.hint')) {
+      sessionStorage.setItem('omnihub.novel.hint', '1');
+      notify('轻点屏幕中间呼出目录与排版，点两侧翻屏');
+    }
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     api<Saved>(`/api/media/text/progress?document_id=${encodeURIComponent(book.id)}`, { signal: controller.signal })
       .then(setSaved).catch((e: Error) => { if (!controller.signal.aborted) { setError(`读取进度失败：${e.message}`); setSaved({ position: null, can_save: false }); } });
     return () => controller.abort();
   }, [book.id]);
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
   const save = (body: Record<string, number>) => {
     if (!saved?.can_save) return;
     request('/api/media/text/progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
       body: JSON.stringify({ document_id: book.id, start_line: 1, byte_offset: 0, chapter_index: 0, scroll_ratio: 0, ...body }) })
       .then(() => setError('')).catch((e: Error) => setError(`进度保存失败：${e.message}`));
   };
-  return <div className="space-y-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <button className={button} onClick={onClose}>← 书架</button>
-      <h2 className="min-w-0 flex-1 truncate font-semibold">{book.title}</h2>
-      {saved && !saved.can_save ? <span className="text-xs text-muted">未登录，不记录进度</span> : null}
-      {error ? <span className="text-xs text-danger">{error}</span> : null}
-    </div>
-    {!saved ? <p role="status">正在读取…</p> : book.format === 'epub' ? <EpubReader book={book} saved={saved} save={save} /> : <TxtReader book={book} saved={saved} save={save} />}
-  </div>;
+  const bg = look.theme.stage;
+  if (!saved) {
+    return <div className="novel-reader-viewport" style={{ background: bg, color: look.theme.text }}>
+      <div className="novel-hud-top" style={{ background: look.theme.dark ? 'rgba(20, 24, 30, 0.92)' : 'rgba(246, 240, 228, 0.92)' }}>
+        <button className="novel-hud-btn" onClick={onClose}>← 书架</button>
+        <div className="novel-hud-title"><h2>{book.title}</h2></div>
+      </div>
+      <div className="flex flex-1 items-center justify-center"><p role="status" className="text-sm opacity-75">正在打开…</p></div>
+    </div>;
+  }
+  return book.format === 'epub'
+    ? <EpubReader book={book} saved={saved} save={save} onClose={onClose} look={look} error={error} />
+    : <TxtReader book={book} saved={saved} save={save} onClose={onClose} look={look} error={error} />;
 }
 
-// 阅读器外观（字号、夜间）只存在本浏览器。
+type FontId = 'wenkai' | 'mashanzheng' | 'serif' | 'sans';
+type ThemeId = 'ink' | 'paper' | 'sage' | 'sepia';
+type WidthId = 'narrow' | 'medium' | 'wide';
+
+const FONTS: { id: FontId; label: string; family: string; previewFamily: string }[] = [
+  { id: 'wenkai', label: '文楷', family: "'LXGW WenKai Screen', 'KaiTi', 'STKaiti', 'Noto Serif CJK SC', serif", previewFamily: "'LXGW WenKai Screen', serif" },
+  { id: 'mashanzheng', label: '毛笔楷书', family: "'Ma Shan Zheng', 'LXGW WenKai Screen', 'KaiTi', 'STKaiti', serif", previewFamily: "'Ma Shan Zheng', serif" },
+  { id: 'serif', label: '宋体', family: "'Noto Serif CJK SC', 'Songti SC', 'SimSun', Georgia, serif", previewFamily: "'Noto Serif CJK SC', serif" },
+  { id: 'sans', label: '黑体', family: "'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif", previewFamily: "'Noto Sans CJK SC', sans-serif" },
+];
+
+const THEMES: { id: ThemeId; label: string; dark: boolean; stage: string; page: string; text: string; muted: string; border: string; link: string }[] = [
+  { id: 'ink', label: '墨夜', dark: true, stage: '#12151a', page: '#171b21', text: '#dad4c8', muted: '#8c877c', border: '#2a303b', link: '#7dc4a8' },
+  { id: 'paper', label: '宣纸', dark: false, stage: '#eae2d0', page: '#f8f3e8', text: '#2b241d', muted: '#7a6f62', border: '#ddd2bc', link: '#2d6a56' },
+  { id: 'sage', label: '竹青', dark: false, stage: '#d3dec9', page: '#e6efdd', text: '#1f2d22', muted: '#5a6b5d', border: '#c0cfb4', link: '#1f6448' },
+  { id: 'sepia', label: '羊皮', dark: false, stage: '#e3d3b6', page: '#f0e3ca', text: '#3a2a19', muted: '#7a6650', border: '#d1bc99', link: '#7a451c' },
+];
+
+const LINE_HEIGHTS = [
+  { value: 1.65, label: '紧凑' },
+  { value: 1.9, label: '舒朗' },
+  { value: 2.2, label: '宽松' },
+];
+
+const LETTER_SPACINGS = [
+  { value: 0, label: '标准' },
+  { value: 0.03, label: '微疏' },
+  { value: 0.06, label: '疏朗' },
+];
+
+const WIDTHS: { id: WidthId; label: string; css: string }[] = [
+  { id: 'narrow', label: '窄栏', css: '36em' },
+  { id: 'medium', label: '适中', css: '46em' },
+  { id: 'wide', label: '宽栏', css: '58em' },
+];
+
+// 阅读器外观（字体、纸张主题、字号、行距、字距、版宽）保存在本浏览器。
 function useLook() {
-  const [size, setSize] = useState(() => stored('omnihub.text.size', 18));
-  const [night, setNight] = useState(() => stored('omnihub.text.night', true));
+  const [size, setSize] = useState(() => stored('omnihub.text.size', 19));
+  const [themeId, setThemeId] = useState<ThemeId>(() => {
+    const saved = stored<ThemeId | ''>('omnihub.text.theme', '');
+    if (saved && THEMES.some(t => t.id === saved)) return saved;
+    return stored('omnihub.text.night', true) ? 'ink' : 'paper';
+  });
+  const [fontId, setFontId] = useState<FontId>(() => stored<FontId>('omnihub.text.font', 'wenkai'));
+  const [lineHeight, setLineHeight] = useState(() => stored('omnihub.text.lineHeight', 1.9));
+  const [letterSpacing, setLetterSpacing] = useState(() => stored('omnihub.text.letterSpacing', 0.03));
+  const [widthId, setWidthId] = useState<WidthId>(() => stored<WidthId>('omnihub.text.width', 'medium'));
+  const [open, setOpen] = useState(false);
+
   useEffect(() => store('omnihub.text.size', size), [size]);
-  useEffect(() => store('omnihub.text.night', night), [night]);
-  const controls = <>
-    <button className={button} onClick={() => setSize(s => Math.max(12, s - 2))} title="字号减小">A−</button>
-    <span className="text-xs text-muted">{size}</span>
-    <button className={button} onClick={() => setSize(s => Math.min(32, s + 2))} title="字号增大">A+</button>
-    <button className={button} onClick={() => setNight(n => !n)}>{night ? '☾ 夜间' : '☀ 日间'}</button>
-  </>;
-  return { size, night, controls };
+  useEffect(() => store('omnihub.text.theme', themeId), [themeId]);
+  useEffect(() => store('omnihub.text.font', fontId), [fontId]);
+  useEffect(() => store('omnihub.text.lineHeight', lineHeight), [lineHeight]);
+  useEffect(() => store('omnihub.text.letterSpacing', letterSpacing), [letterSpacing]);
+  useEffect(() => store('omnihub.text.width', widthId), [widthId]);
+
+  const theme = THEMES.find(t => t.id === themeId) ?? THEMES[0];
+  const font = FONTS.find(f => f.id === fontId) ?? FONTS[0];
+  const width = WIDTHS.find(w => w.id === widthId) ?? WIDTHS[1];
+
+  const trigger = (
+    <button className="novel-hud-btn" aria-expanded={open} onClick={() => setOpen(v => !v)} title="排版与字体设置">
+      Aa 排版
+    </button>
+  );
+
+  const panel = open ? (
+    <div className="novel-popover" role="dialog" aria-label="排版设置" onClick={e => e.stopPropagation()}>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">正文书法与阅读字体</div>
+        <div className="novel-option-grid">
+          {FONTS.map(f => (
+            <button key={f.id} className={`novel-opt-btn${f.id === font.id ? ' is-active' : ''}`}
+              style={{ fontFamily: f.previewFamily }}
+              onClick={() => setFontId(f.id)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">纸张与护眼配色</div>
+        <div className="novel-option-grid">
+          {THEMES.map(t => (
+            <button key={t.id} className={`novel-opt-btn${t.id === theme.id ? ' is-active' : ''}`}
+              onClick={() => setThemeId(t.id)}>
+              <span className="novel-theme-dot" style={{ background: t.page }} />
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">字号</div>
+        <div className="novel-option-row">
+          <button className={button} onClick={() => setSize(s => Math.max(14, s - 2))}>A−</button>
+          <span className="min-w-12 text-center text-sm">{size}px</span>
+          <button className={button} onClick={() => setSize(s => Math.min(34, s + 2))}>A+</button>
+        </div>
+      </div>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">行距</div>
+        <div className="novel-option-row">
+          {LINE_HEIGHTS.map(lh => (
+            <button key={lh.value} className={`novel-opt-btn${lineHeight === lh.value ? ' is-active' : ''}`}
+              onClick={() => setLineHeight(lh.value)}>
+              {lh.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">字距（练字/赏字呼吸感）</div>
+        <div className="novel-option-row">
+          {LETTER_SPACINGS.map(ls => (
+            <button key={ls.value} className={`novel-opt-btn${letterSpacing === ls.value ? ' is-active' : ''}`}
+              onClick={() => setLetterSpacing(ls.value)}>
+              {ls.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="novel-setting-group">
+        <div className="novel-setting-label">版心宽度（桌面）</div>
+        <div className="novel-option-row">
+          {WIDTHS.map(w => (
+            <button key={w.id} className={`novel-opt-btn${w.id === width.id ? ' is-active' : ''}`}
+              onClick={() => setWidthId(w.id)}>
+              {w.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  return { size, theme, font, lineHeight, letterSpacing, width, trigger, panel, closePanel: () => setOpen(false), open };
 }
 
-function EpubReader({ book, saved, save }: { book: Novel; saved: Saved; save(body: Record<string, number>): void }) {
+type LookState = ReturnType<typeof useLook>;
+
+function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
+  book: Novel; saved: Saved; save(body: Record<string, number>): void; onClose(): void; look: LookState; error: string;
+}) {
   const [info, setInfo] = useState<Epub>();
   const [chapter, setChapter] = useState(saved.position?.chapter_index ?? 0);
   const [error, setError] = useState('');
+  const [hud, setHud] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
+  const tocActive = useRef<HTMLButtonElement>(null);
   const restore = useRef(saved.position?.scroll_ratio ?? 0);
   const ratio = useRef(0);
-  const look = useLook();
+  const hudRef = useRef({ hud, tocOpen, open: look.open });
+  hudRef.current = { hud, tocOpen, open: look.open };
+
   useEffect(() => {
     const controller = new AbortController();
     api<Epub>(`/api/media/text/epub/book?path=${encodeURIComponent(book.id)}`, { signal: controller.signal })
@@ -169,32 +355,99 @@ function EpubReader({ book, saved, save }: { book: Novel; saved: Saved; save(bod
       .catch((e: Error) => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [book.id]);
+
   // 翻章立即存一次；章内滚动停下 1 秒后存；离开时再存。
   const latest = useRef({ chapter, save });
   latest.current = { chapter, save };
   useEffect(() => () => latest.current.save({ chapter_index: latest.current.chapter, scroll_ratio: ratio.current }), []);
-  const go = (index: number) => { if (!info || index < 0 || index >= info.chapters.length) return; restore.current = 0; ratio.current = 0; setChapter(index); save({ chapter_index: index, scroll_ratio: 0 }); };
+
+  const go = (index: number) => {
+    if (!info || index < 0 || index >= info.chapters.length) return;
+    restore.current = 0; ratio.current = 0; setChapter(index);
+    save({ chapter_index: index, scroll_ratio: 0 });
+  };
   const keys = useRef(go);
   keys.current = go;
+
+  useEffect(() => {
+    if (tocOpen) tocActive.current?.scrollIntoView({ block: 'center' });
+  }, [tocOpen]);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (tocOpen) setTocOpen(false);
+        else if (look.open) look.closePanel();
+        else if (hud) setHud(false);
+        else onClose();
+        return;
+      }
       if ((e.target as HTMLElement).tagName === 'SELECT') return;
       if (e.key === 'ArrowLeft') keys.current(latest.current.chapter - 1);
       else if (e.key === 'ArrowRight') keys.current(latest.current.chapter + 1);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
-  // 章节页面同源（sandbox 允许同源、禁止脚本），加载后注入字号与配色，并跟踪滚动位置。
+  }, [hud, tocOpen, look, onClose]);
+
+  // 章节页面同源（sandbox 允许同源、禁止脚本），加载后注入离线字体、排版与纸张配色。
   const styleFrame = () => {
     const doc = frame.current?.contentDocument;
     if (!doc?.documentElement) return;
+    ensureNovelFontsLoaded(doc);
     let style = doc.getElementById('omnihub-look') as HTMLStyleElement | null;
     if (!style) { style = doc.createElement('style'); style.id = 'omnihub-look'; doc.head?.appendChild(style); }
-    style.textContent = `html{font-size:${look.size}px!important}body{max-width:46em;margin:0 auto!important;padding:1em 1.2em 4em!important;line-height:1.8!important;font-size:1rem!important;
-      ${look.night ? 'background:#0d1117!important;color:#c9d1d9!important;color-scheme:dark}body *{color:inherit!important;background-color:transparent!important;border-color:#30363d!important}a{color:#58a6ff!important}' : 'background:#fbf8f1!important;color:#222!important}'}img{max-width:100%;height:auto}`;
+    const t = look.theme;
+    style.textContent = `
+      html {
+        font-size: ${look.size}px !important;
+        background: ${t.stage} !important;
+        color-scheme: ${t.dark ? 'dark' : 'light'};
+      }
+      body {
+        max-width: ${look.width.css} !important;
+        min-height: 100vh !important;
+        margin: 0 auto !important;
+        padding: 2em 2.4em 4.5em !important;
+        background: ${t.page} !important;
+        color: ${t.text} !important;
+        border-left: 1px solid ${t.border} !important;
+        border-right: 1px solid ${t.border} !important;
+        line-height: ${look.lineHeight} !important;
+        letter-spacing: ${look.letterSpacing}em !important;
+        font-size: 1rem !important;
+        font-family: ${look.font.family} !important;
+        text-rendering: optimizeLegibility;
+      }
+      body, p, div, span, li, blockquote, dd, dt, td, th, h1, h2, h3, h4, h5, h6 {
+        font-family: ${look.font.family} !important;
+        color: inherit !important;
+        border-color: ${t.border} !important;
+      }
+      p, div, span, li, blockquote, dd, dt, td, th, h1, h2, h3, h4, h5, h6 {
+        background-color: transparent !important;
+      }
+      p { line-height: ${look.lineHeight} !important; margin: 0.65em 0 !important; }
+      h1, h2, h3 { line-height: 1.4 !important; margin: 1.1em 0 0.7em !important; font-weight: 600 !important; }
+      h1 { font-size: 1.4em !important; padding-bottom: 0.35em !important; border-bottom: 1px solid ${t.border} !important; }
+      h2 { font-size: 1.22em !important; }
+      blockquote { border-left: 3px solid ${t.border} !important; padding-left: 1em !important; color: ${t.muted} !important; }
+      pre, code { font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace !important; letter-spacing: 0 !important; }
+      a { color: ${t.link} !important; text-decoration: underline; }
+      img { display: block; max-width: 100%; height: auto; margin: 0.8em auto; border-radius: 6px; }
+      @media (max-width: 760px) {
+        html { background: ${t.page} !important; }
+        body {
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 18px 18px 56px !important;
+          border: 0 !important;
+        }
+      }
+    `;
   };
-  useEffect(styleFrame, [look.size, look.night]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(styleFrame, [look.size, look.theme, look.font, look.lineHeight, look.letterSpacing, look.width]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const onLoad = () => {
     styleFrame();
     const win = frame.current?.contentWindow, doc = frame.current?.contentDocument;
@@ -207,37 +460,118 @@ function EpubReader({ book, saved, save }: { book: Novel; saved: Saved; save(bod
       window.clearTimeout(timer);
       timer = window.setTimeout(() => latest.current.save({ chapter_index: latest.current.chapter, scroll_ratio: ratio.current }), 1000);
     });
-    win.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); });
+    let downX = 0, downY = 0;
+    doc.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
+    doc.addEventListener('click', e => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
+      if (win.getSelection()?.toString()) return;
+      if ((e.target as HTMLElement | null)?.closest('a, button, input, select, summary')) return;
+      if (hudRef.current.tocOpen || hudRef.current.open || hudRef.current.hud) {
+        setTocOpen(false);
+        look.closePanel();
+        setHud(false);
+        return;
+      }
+      const x = e.clientX, w = win.innerWidth || 1;
+      if (x < w * 0.22) {
+        if (win.scrollY <= 2) keys.current(latest.current.chapter - 1);
+        else win.scrollBy({ top: -win.innerHeight * 0.88, behavior: 'smooth' });
+      } else if (x > w * 0.78) {
+        if (win.scrollY + win.innerHeight >= doc.documentElement.scrollHeight - 4) keys.current(latest.current.chapter + 1);
+        else win.scrollBy({ top: win.innerHeight * 0.88, behavior: 'smooth' });
+      } else {
+        setHud(true);
+      }
+    });
+    win.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Escape') {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key }));
+      }
+    });
   };
-  if (error) return <p className="text-danger">{error}</p>;
-  if (!info) return <p role="status">正在打开…</p>;
-  if (!info.chapters.length) return <p className="text-muted">这本书没有可显示的章节。</p>;
-  return <div className="space-y-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <button className={button} disabled={chapter === 0} onClick={() => go(chapter - 1)} title="上一章（←）">上一章</button>
-      <select aria-label="目录" className={`${select} min-w-0 max-w-[60vw]`} value={chapter} onChange={e => go(Number(e.target.value))}>
-        {info.chapters.map((c, i) => <option key={i} value={i}>{i + 1}. {c.title}</option>)}
-      </select>
-      <button className={button} disabled={chapter >= info.chapters.length - 1} onClick={() => go(chapter + 1)} title="下一章（→）">下一章</button>
-      <span className="text-xs text-muted">{chapter + 1}/{info.chapters.length}</span>
-      <span className="ml-auto" />
-      {look.controls}
-    </div>
-    <iframe ref={frame} key={chapter} onLoad={onLoad} className="h-[calc(100vh-11rem)] min-h-80 w-full rounded-lg border border-line" title={info.chapters[chapter].title}
-      sandbox="allow-same-origin" src={info.asset_base + info.chapters[chapter].entry.split('/').map(encodeURIComponent).join('/')} />
+
+  const t = look.theme;
+  const hudSurface = t.dark ? 'rgba(20, 24, 30, 0.92)' : 'rgba(246, 240, 228, 0.94)';
+  const currentTitle = info?.chapters[chapter]?.title || '';
+
+  return <div className="novel-reader-viewport" style={{ background: t.stage, color: t.text }}>
+    {error ? <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="text-danger">{error}</p>
+      <button className={button} onClick={onClose}>← 返回书架</button>
+    </div> : !info ? <div className="flex flex-1 items-center justify-center"><p role="status" className="text-sm opacity-75">正在打开…</p></div>
+      : !info.chapters.length ? <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+        <p className="opacity-75">这本书没有可显示的章节。</p>
+        <button className={button} onClick={onClose}>← 返回书架</button>
+      </div> : <>
+        <div className="novel-reader-stage">
+          <iframe ref={frame} key={chapter} onLoad={onLoad} className="novel-stage-frame" title={currentTitle}
+            sandbox="allow-same-origin" src={info.asset_base + info.chapters[chapter].entry.split('/').map(encodeURIComponent).join('/')} />
+        </div>
+
+        {!hud ? <div className="novel-quiet-status" style={{ color: t.muted }}>
+          <span>{currentTitle}</span>
+          <span>{chapter + 1}/{info.chapters.length}</span>
+        </div> : null}
+
+        {hud ? <>
+          <div className="novel-hud-top" style={{ background: hudSurface, color: t.text }}>
+            <button className="novel-hud-btn" onClick={onClose}>← 书架</button>
+            <div className="novel-hud-title">
+              <h2>{info.title || book.title}</h2>
+              {info.author ? <p>{info.author}{!saved.can_save ? ' · 未登录不存进度' : ''}</p> : !saved.can_save ? <p>未登录不存进度</p> : null}
+            </div>
+            {saveError ? <span className="text-xs text-danger">{saveError}</span> : null}
+            <button className="novel-hud-btn" onClick={() => { look.closePanel(); setTocOpen(true); }}>目录</button>
+            {look.trigger}
+          </div>
+
+          <div className="novel-hud-bottom" style={{ background: hudSurface, color: t.text }}>
+            <div className="novel-hud-chapter-row">
+              <button className="novel-hud-btn" disabled={chapter === 0} onClick={() => go(chapter - 1)}>上一章</button>
+              <span className="novel-hud-chapter-name">{chapter + 1}/{info.chapters.length} · {currentTitle}</span>
+              <button className="novel-hud-btn" disabled={chapter >= info.chapters.length - 1} onClick={() => go(chapter + 1)}>下一章</button>
+            </div>
+          </div>
+        </> : null}
+
+        {look.panel}
+
+        {tocOpen ? <>
+          <div className="novel-toc-backdrop" onClick={() => setTocOpen(false)} />
+          <aside className="novel-toc-drawer" aria-label="章节目录">
+            <div className="novel-toc-header">
+              <span className="truncate font-semibold" style={{ fontFamily: "'LXGW WenKai Screen', serif" }}>目录（{info.chapters.length}）</span>
+              <button className={button} onClick={() => setTocOpen(false)}>关闭</button>
+            </div>
+            <div className="novel-toc-list">
+              {info.chapters.map((c, i) => (
+                <button key={i} ref={i === chapter ? tocActive : undefined}
+                  className={`novel-toc-item${i === chapter ? ' is-active' : ''}`}
+                  onClick={() => { go(i); setTocOpen(false); setHud(false); }}>
+                  {i + 1}. {c.title}
+                </button>
+              ))}
+            </div>
+          </aside>
+        </> : null}
+      </>}
   </div>;
 }
 
 type Chunk = { lines: string[]; start_line: number; start_offset: number; total_lines: number; next_offset: number; has_more: boolean };
 
 // TXT：按 300 行一段读取，进度记行号与字节偏移（与桌面端、旧网页端同一字段）。
-function TxtReader({ book, saved, save }: { book: Novel; saved: Saved; save(body: Record<string, number>): void }) {
+function TxtReader({ book, saved, save, onClose, look, error: saveError }: {
+  book: Novel; saved: Saved; save(body: Record<string, number>): void; onClose(): void; look: LookState; error: string;
+}) {
   const [cursor, setCursor] = useState({ line: saved.position?.start_line ?? 1, offset: saved.position?.byte_offset ?? 0 });
   const [chunk, setChunk] = useState<Chunk>();
   const [history, setHistory] = useState<{ line: number; offset: number }[]>([]);
   const [error, setError] = useState('');
-  const look = useLook();
+  const [hud, setHud] = useState(false);
   const body = useRef<HTMLDivElement>(null);
+  const downPt = useRef({ x: 0, y: 0 });
+
   useEffect(() => {
     const controller = new AbortController();
     api<Chunk>(`/api/media/text/chunk?path=${encodeURIComponent(book.id)}&start=${cursor.line}&limit=300${cursor.offset >= 0 ? `&offset=${cursor.offset}` : ''}`, { signal: controller.signal })
@@ -248,21 +582,89 @@ function TxtReader({ book, saved, save }: { book: Novel; saved: Saved; save(body
       }).catch((e: Error) => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [book.id, cursor]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (look.open) look.closePanel();
+        else if (hud) setHud(false);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [hud, look, onClose]);
+
   const prev = () => { setCursor(history.at(-1) ?? { line: Math.max(1, cursor.line - 300), offset: -1 }); setHistory(h => h.slice(0, -1)); };
   const next = () => { if (!chunk?.has_more) return; setHistory(h => [...h.slice(-255), { line: chunk.start_line, offset: chunk.start_offset }]); setCursor({ line: chunk.start_line + chunk.lines.length, offset: chunk.next_offset }); };
-  return <div className="space-y-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <button className={button} disabled={cursor.line <= 1} onClick={prev}>上一段</button>
-      <button className={button} disabled={!chunk?.has_more} onClick={next}>下一段</button>
-      {chunk ? <span className="text-xs text-muted">第 {chunk.start_line} 行{chunk.total_lines ? ` / 共 ${chunk.total_lines} 行` : ''}</span> : null}
-      <span className="ml-auto" />
-      {look.controls}
+
+  const onBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (Math.hypot(e.clientX - downPt.current.x, e.clientY - downPt.current.y) > 10) return;
+    if (window.getSelection()?.toString()) return;
+    if ((e.target as HTMLElement | null)?.closest('a, button, input, select')) return;
+    if (look.open || hud) { look.closePanel(); setHud(false); return; }
+    const scroller = body.current;
+    const w = window.innerWidth || 1;
+    if (scroller && e.clientX < w * 0.22) {
+      if (scroller.scrollTop <= 2 && cursor.line > 1) prev();
+      else scroller.scrollBy({ top: -scroller.clientHeight * 0.88, behavior: 'smooth' });
+    } else if (scroller && e.clientX > w * 0.78) {
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 && chunk?.has_more) next();
+      else scroller.scrollBy({ top: scroller.clientHeight * 0.88, behavior: 'smooth' });
+    } else {
+      setHud(true);
+    }
+  };
+
+  const t = look.theme;
+  const hudSurface = t.dark ? 'rgba(20, 24, 30, 0.92)' : 'rgba(246, 240, 228, 0.94)';
+
+  return <div className="novel-reader-viewport" style={{ background: t.stage, color: t.text }}>
+    <div className="novel-reader-stage">
+      <div ref={body} className="novel-txt-scroll"
+        onPointerDown={e => { downPt.current = { x: e.clientX, y: e.clientY }; }}
+        onClick={onBodyClick}>
+        {error ? <p className="p-6 text-danger">{error}</p> : null}
+        <div className="novel-txt-page" style={{
+          maxWidth: look.width.css,
+          background: t.page,
+          color: t.text,
+          border: `1px solid ${t.border}`,
+          fontFamily: look.font.family,
+          fontSize: look.size,
+          lineHeight: look.lineHeight,
+          letterSpacing: `${look.letterSpacing}em`,
+        }}>
+          {chunk?.lines.join('\n') ?? '正在读取…'}
+        </div>
+      </div>
     </div>
-    {error ? <p className="text-danger">{error}</p> : null}
-    <div ref={body} className={`h-[calc(100vh-11rem)] min-h-80 overflow-y-auto rounded-lg border border-line ${look.night ? 'bg-[#0d1117] text-[#c9d1d9]' : 'bg-[#fbf8f1] text-[#222]'}`}>
-      <p className="mx-auto max-w-[46em] whitespace-pre-wrap break-words px-5 py-4 leading-[1.8]" style={{ fontSize: look.size }}>{chunk?.lines.join('\n') ?? '正在读取…'}</p>
-      {chunk?.has_more ? <div className="pb-6 text-center"><button className={button} onClick={next}>下一段</button></div> : null}
-    </div>
+
+    {!hud ? <div className="novel-quiet-status" style={{ color: t.muted }}>
+      <span>{book.title}</span>
+      <span>{chunk ? `第 ${chunk.start_line} 行${chunk.total_lines ? ` / ${chunk.total_lines}` : ''}` : ''}</span>
+    </div> : null}
+
+    {hud ? <>
+      <div className="novel-hud-top" style={{ background: hudSurface, color: t.text }}>
+        <button className="novel-hud-btn" onClick={onClose}>← 书架</button>
+        <div className="novel-hud-title">
+          <h2>{book.title}</h2>
+          {!saved.can_save ? <p>未登录不存进度</p> : null}
+        </div>
+        {saveError ? <span className="text-xs text-danger">{saveError}</span> : null}
+        {look.trigger}
+      </div>
+      <div className="novel-hud-bottom" style={{ background: hudSurface, color: t.text }}>
+        <div className="novel-hud-chapter-row">
+          <button className="novel-hud-btn" disabled={cursor.line <= 1} onClick={prev}>上一段</button>
+          <span className="novel-hud-chapter-name">{chunk ? `第 ${chunk.start_line} 行${chunk.total_lines ? ` / 共 ${chunk.total_lines} 行` : ''}` : '正在读取…'}</span>
+          <button className="novel-hud-btn" disabled={!chunk?.has_more} onClick={next}>下一段</button>
+        </div>
+      </div>
+    </> : null}
+
+    {look.panel}
   </div>;
 }
 

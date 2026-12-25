@@ -47,3 +47,39 @@ cp "$TMP/apply/data/src/emulator.js" "$DEST/data/src/emulator.js"
 # EmulatorJS 找不到 zh-CN 时退回 zh：两份相同的中文界面翻译。
 cp "$DEST/data/localization/zh-CN.json" "$DEST/data/localization/zh.json"
 echo "web vendor ready: $DEST"
+
+# 下载并提取离线阅读字体（文楷 & 毛笔楷书）到 web/vendor/fonts/
+FONTS_LOCK=$ROOT/web/vendor-sources/fonts.lock
+FONTS_DEST=$OUT/fonts
+if [ -f "$FONTS_LOCK" ]; then
+    rm -rf "$FONTS_DEST"
+    mkdir -p "$FONTS_DEST"
+    while read -r name version integrity; do
+        case "$name" in ''|'#'*) continue ;; esac
+        base=${name##*/}
+        tgz=$CACHE/$base-$version.tgz
+        if [ ! -f "$tgz" ]; then
+            curl -sSfL --retry 3 -o "$tgz.part" "https://registry.npmjs.org/$name/-/$base-$version.tgz"
+            mv "$tgz.part" "$tgz"
+        fi
+        actual="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+        if [ "$actual" != "$integrity" ]; then
+            echo "字体完整性校验失败：$name@$version" >&2
+            rm -f "$tgz"
+            exit 1
+        fi
+        rm -rf "$TMP/fontpkg"
+        mkdir -p "$TMP/fontpkg"
+        tar xzf "$tgz" -C "$TMP/fontpkg"
+        if [ "$name" = "lxgw-wenkai-screen-webfont" ]; then
+            mkdir -p "$FONTS_DEST/lxgw-wenkai-screen/files"
+            cp "$TMP/fontpkg/package/lxgwwenkaiscreen.css" "$FONTS_DEST/lxgw-wenkai-screen/font.css"
+            cp "$TMP/fontpkg/package/files"/lxgwwenkaiscreen-subset-*.woff2 "$FONTS_DEST/lxgw-wenkai-screen/files/"
+        elif [ "$name" = "@fontsource/ma-shan-zheng" ]; then
+            mkdir -p "$FONTS_DEST/ma-shan-zheng/files"
+            cp "$TMP/fontpkg/package/400.css" "$FONTS_DEST/ma-shan-zheng/font.css"
+            cp "$TMP/fontpkg/package/files"/*.woff2 "$FONTS_DEST/ma-shan-zheng/files/"
+        fi
+    done < "$FONTS_LOCK"
+    echo "web fonts ready: $FONTS_DEST"
+fi

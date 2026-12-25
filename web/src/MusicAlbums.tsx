@@ -14,7 +14,7 @@ const destination = (artist: string, album = '') => `#audio/albums?${new URLSear
 
 function AlbumTracks({ album, artist }: { album: Album; artist: Artist }) {
   const engine = useAudio();
-  const tracks = usePaged<Track>(`/api/media/audio/tracks?path=${encodeURIComponent(album.id)}`, 60, 4);
+  const tracks = usePaged<Track>(`/api/media/audio/tracks?${new URLSearchParams({ path: album.id, rev: String(engine?.musicCatalogVersion ?? 0) })}`, 60, 4);
   return <div className="album-detail">
     <a className="album-back" href={destination(artist.id)}>← {artist.title}的专辑</a>
     <div className="album-summary"><MusicCover path={album.cover_path} /><div><h2>{album.album}</h2><p>{artist.title} · {album.count} 首</p><button className="workbench-button primary" disabled={!album.count} onClick={() => engine?.open(album.id, album.album, 0, true)}>播放专辑</button></div></div>

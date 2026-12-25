@@ -342,9 +342,8 @@ function Viewer({ post, prevPost, nextPost, liked, isAdmin, loggedIn, onLike, on
     onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}
     className="fixed inset-y-0 left-0 z-50 overflow-hidden text-white select-none transition-colors duration-75"
     style={{ right: 'var(--manga-dock, 0px)', backgroundColor: `rgba(0, 0, 0, ${bgAlpha})` }}>
-    {controlsVisible ? <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 pb-6">
+    {controlsVisible ? <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 pb-6" onClick={e => e.stopPropagation()}>
       <p className="min-w-0 flex-1 truncate text-sm font-medium drop-shadow">{post ? `${post.creator_id.split('/').slice(1).join(' / ')} · ${post.published} · ${post.title}` : '加载中…'}</p>
-      {notice ? <span className={`text-sm ${armed ? 'font-bold text-[#ff7b72]' : 'text-[#3fb950]'}`}>{notice}</span> : null}
       {loggedIn ? <ViewerIconButton label={liked ? '取消点赞 (Z)' : '点赞 (Z)'} active={liked} onClick={onLike}><IconHeart filled={liked} /></ViewerIconButton> : null}
       {isAdmin ? <ViewerIconButton label={armed ? '确认移到系统回收站' : '移到系统回收站 (Delete×2)'} danger={armed} onClick={doTrash}><IconTrash /></ViewerIconButton> : null}
       {post?.kind === 'video' ? (
@@ -359,6 +358,9 @@ function Viewer({ post, prevPost, nextPost, liked, isAdmin, loggedIn, onLike, on
       <ViewerIconButton label="上一个 (← / 右侧点击)" disabled={!onPrev} onClick={onPrev}><IconPrev /></ViewerIconButton>
       <ViewerIconButton label="下一个 (→ / 左侧点击)" disabled={!onNext} onClick={onNext}><IconNext /></ViewerIconButton>
       <ViewerIconButton label="关闭 (Esc / 右键 / 下滑)" onClick={onClose}><IconClose /></ViewerIconButton>
+    </div> : null}
+    {notice ? <div className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-3">
+      <span className={`rounded-full bg-black/80 px-3 py-1 text-sm shadow-lg ${armed ? 'font-bold text-[#ff7b72]' : 'text-[#3fb950]'}`}>{notice}</span>
     </div> : null}
     <div className="absolute inset-0 flex items-center justify-center overflow-hidden" style={mediaMotionStyle}>
       {slideMotion && prevPost ? <div className="pointer-events-none absolute inset-y-0 -left-full flex h-full w-full items-center justify-center pr-3">{renderPostPreview(prevPost)}</div> : null}

@@ -304,18 +304,26 @@ func (r *Router) handleMusic(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	if action != "trash" && action != "restore" {
+	if action != "trash" && action != "restore" && action != "purge" {
 		http.NotFound(w, req)
 		return
 	}
 	if user.Role != auth.RoleAdmin || auth.IsWANFromContext(req.Context()) {
-		http.Error(w, "只允许受信网络的管理员回收或恢复音乐", 403)
+		http.Error(w, "只允许受信网络的管理员回收、恢复或彻底删除音乐", 403)
 		return
 	}
 	r.music.mu.Lock()
 	defer r.music.mu.Unlock()
 	if action == "restore" {
 		r.restoreMusic(w, req, in.ID)
+		return
+	}
+	if action == "purge" {
+		ids := in.IDs
+		if len(ids) == 0 && in.ID != "" {
+			ids = []string{in.ID}
+		}
+		r.purgeMusic(w, req, ids)
 		return
 	}
 	if len(in.IDs) == 0 || len(in.IDs) > 100 {
@@ -434,4 +442,51 @@ func (r *Router) restoreMusic(w http.ResponseWriter, req *http.Request, id strin
 		return
 	}
 	http.NotFound(w, req)
+}
+
+func (r *Router) purgeMusic(w http.ResponseWriter, req *http.Request, ids []string) {
+	if len(ids) == 0 || len(ids) > 100 {
+		http.Error(w, "请选择 1～100 条回收记录", 400)
+		return
+	}
+	user := auth.UserFromContext(req.Context())
+	records, err := r.userState.MusicTrashRecords(req.Context(), user.ID)
+	if err != nil {
+		http.Error(w, err.Error(), 503)
+		return
+	}
+	byID := map[string]userstate.MusicTrash{}
+	for _, rec := range records {
+		byID[rec.ID] = rec
+	}
+	purged := []string{}
+	failed := []map[string]string{}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		rec, ok := byID[id]
+		if !ok {
+			failed = append(failed, map[string]string{"id": id, "error": "回收记录不存在"})
+			continue
+		}
+		var receipts []platform.TrashReceipt
+		if json.Unmarshal([]byte(rec.Receipts), &receipts) != nil || len(receipts) != 1 {
+			failed = append(failed, map[string]string{"id": id, "error": "无有效回收凭据，请从系统回收站清理"})
+			continue
+		}
+		if err := platform.PurgeTrashReceipt(receipts[0]); err != nil {
+			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
+			continue
+		}
+		if err := r.userState.UpdateMusicTrash(req.Context(), rec.ID, rec.Receipts, "purged", ""); err != nil {
+			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
+			continue
+		}
+		_ = r.userState.SetMusicRating(req.Context(), user.ID, rec.TrackID, 0)
+		purged = append(purged, rec.ID)
+	}
+	writeJSON(w, 200, map[string]any{"purged": purged, "failed": failed})
 }

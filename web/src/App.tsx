@@ -125,7 +125,7 @@ function Shell() {
     <MangaDockHost />
     <PerfOverlay />
     <Toast />
-    <AudioBar onOpen={() => { choose('audio'); window.location.hash = 'audio/listen'; }} />
+    <AudioBar onOpen={() => { setTab('audio'); store('omnihub.tab', 'audio'); window.location.hash = 'audio/listen'; }} />
   </div>;
 }
 

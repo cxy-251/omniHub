@@ -1,0 +1,4 @@
+# 网页端离线阅读字体（按固定版本从 npm 下载；第三列是 npm 登记的 sha512 完整性校验值）。
+# 由 scripts/fetch-web-vendor.sh 读取并解压所需的 CSS 与 .woff2 分片到 web/vendor/fonts/。
+lxgw-wenkai-screen-webfont 1.7.0 sha512-xvfF4V26Mb335xKg3uxljz+V2nq4F5ek0ku9pmyKgT0Dzo/d2rHi7WpnqgvM9mlXAcAKOrxrcDmUZiIs/ZQ9bQ==
+@fontsource/ma-shan-zheng 6.0.0 sha512-ZDweydplF3XiRwyaTvwiZOrl7b1nK/s7a+MoG+pZgxtSkyelM+hXM7ezCnawyos4jb7pjS9UGCzeXWX9dF5LJg==

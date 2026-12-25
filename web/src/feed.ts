@@ -20,6 +20,7 @@ export function feedQuery(params: Record<string, string | number | boolean | und
 export const like = (domain: Domain, id: string, liked: boolean) => post(feedPath(domain, 'like'), { id, liked });
 export const trash = (domain: Domain, id: string) => post(feedPath(domain, 'trash'), { id });
 export const restore = (domain: Domain, id: string) => post(feedPath(domain, 'restore'), { id });
+export const purge = (domain: Domain, id: string) => post(feedPath(domain, 'purge'), { id });
 export function sendEvent(domain: Domain, id: string | undefined, type: 'view' | 'complete' | 'dwell' | 'skip') {
   if (id) post(feedPath(domain, 'event'), { id, type }).catch(() => undefined);
 }

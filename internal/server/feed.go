@@ -20,6 +20,7 @@ import (
 
 	"omnihub/internal/auth"
 	"omnihub/internal/feed"
+	"omnihub/internal/gallery"
 	"omnihub/internal/library"
 	"omnihub/internal/platform"
 	"omnihub/internal/shortvideo"
@@ -446,7 +447,7 @@ func (r *Router) handleFeed(w http.ResponseWriter, req *http.Request) {
 	case "groups":
 		pins, _ := r.userState.Pins(ctx, user.ID, domain)
 		writeJSON(w, http.StatusOK, map[string]any{"groups": src.groups(req, snap.cat, allowed), "pins": pins})
-	case "like", "event", "pin", "trash", "restore":
+	case "like", "event", "pin", "trash", "restore", "purge":
 		if req.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -512,13 +513,22 @@ func (r *Router) handleFeed(w http.ResponseWriter, req *http.Request) {
 				}
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-		case "trash", "restore":
+		case "trash", "restore", "purge":
 			if user.Role != auth.RoleAdmin || auth.IsWANFromContext(ctx) {
 				http.Error(w, "admin required", http.StatusForbidden)
 				return
 			}
 			if action == "restore" {
 				err = r.userState.SetHidden(ctx, domain, it.ID, it.Lib, false)
+			} else if action == "purge" {
+				purger, ok := src.(interface {
+					purge(*http.Request, feed.Item) error
+				})
+				if !ok {
+					http.Error(w, "purge unsupported", http.StatusBadRequest)
+					return
+				}
+				err = purger.purge(req, it)
 			} else if err = src.trash(req, it); err == nil {
 				_ = r.userState.AdjustProfile(ctx, user.ID, domain, tags, feedDeltas["trash"])
 			}
@@ -997,6 +1007,63 @@ func (g galleryFeed) groups(req *http.Request, cat *feed.Catalog, allowed func(*
 
 func (g galleryFeed) trash(req *http.Request, it feed.Item) error {
 	return g.r.userState.SetHidden(req.Context(), "gallery", it.ID, it.Lib, true)
+}
+
+// purge marks the photo soft-deleted in gallery.db (preserving read-only cold volumes)
+// and clears its recycle-bin/like markers so it is permanently gone from omniHub.
+func (g galleryFeed) purge(req *http.Request, it feed.Item) error {
+	var targetLib *library.Library
+	for _, lib := range g.r.libMgr.ListLibraries() {
+		if lib.ID == it.Lib && lib.IsOnline {
+			targetLib = lib
+			break
+		}
+	}
+	if targetLib == nil {
+		return errors.New("资源库不在线")
+	}
+	if targetLib.ReadOnly {
+		return errors.New("只读资源库不能彻底删除照片")
+	}
+	updated := false
+	for _, c := range g.r.galleryCollections(targetLib) {
+		if !c.Indexed {
+			continue
+		}
+		roDB, err := g.r.getMetaDBAt(c.Dir)
+		if err != nil {
+			continue
+		}
+		photo, err := roDB.GetPhoto(it.ID)
+		if err != nil || photo == nil {
+			continue
+		}
+		g.r.dropMetaDB(c.Dir)
+		wDB, err := gallery.OpenMetaDB(c.Dir)
+		if err != nil {
+			return err
+		}
+		err = wDB.SoftDelete(it.ID, true)
+		closeErr := wDB.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		updated = true
+		break
+	}
+	if !updated {
+		return errors.New("未找到要删除的照片记录")
+	}
+	ctx := req.Context()
+	_ = g.r.userState.SetHidden(ctx, "gallery", it.ID, it.Lib, false)
+	_ = g.r.userState.RemoveLikes(ctx, "gallery", it.ID)
+	g.r.feed.mu.Lock()
+	delete(g.r.feed.snapshots, "gallery")
+	g.r.feed.mu.Unlock()
+	return nil
 }
 
 // onlineLibraries 返回在线的资源库。
