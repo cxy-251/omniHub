@@ -87,6 +87,7 @@ ColumnLayout {
                     font.pixelSize: 13
                     onTextChanged: if (fieldBox.modelData.type === "lines" && text !== (form.values[fieldBox.modelData.name] || "")) form.set(fieldBox.modelData.name, text)
                     background: Rectangle { color: "#0d1117"; border.color: parent.activeFocus ? "#58a6ff" : "#30363d"; radius: 4 }
+                    TextContextMenu { target: parent }
                 }
             }
             TextField {
@@ -97,6 +98,7 @@ ColumnLayout {
                 text: form.values[fieldBox.modelData.name] !== undefined ? String(form.values[fieldBox.modelData.name]) : ""
                 font.pixelSize: 13
                 onTextEdited: form.set(fieldBox.modelData.name, text)
+                TextContextMenu { target: parent }
             }
             Toggle {
                 visible: fieldBox.modelData.type === "toggle"
@@ -127,7 +129,7 @@ ColumnLayout {
             onClicked: form.showAdvanced = !form.showAdvanced
         }
         Item { Layout.fillWidth: true }
-        TextField { id: presetName; implicitHeight: 30; placeholderText: "预设名称"; Layout.preferredWidth: 160; visible: savePresetChip.armed }
+        TextField { id: presetName; implicitHeight: 30; placeholderText: "预设名称"; Layout.preferredWidth: 160; visible: savePresetChip.armed; TextContextMenu { target: parent } }
         Chip {
             id: savePresetChip
             property bool armed: false

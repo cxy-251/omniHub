@@ -125,6 +125,7 @@ Item {
                 implicitHeight: 30
                 placeholderText: "粘贴 mega.nz 链接（文件或文件夹）"
                 onAccepted: if (text.trim()) { panel.download(text.trim()); text = "" }
+                TextContextMenu { target: parent; onEmptyClipboard: panel.say("剪贴板为空", true) }
             }
             Label { text: "保存到"; color: "#8b949e"; font.pixelSize: 12 }
             ComboBox {

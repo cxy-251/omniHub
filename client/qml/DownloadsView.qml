@@ -101,7 +101,7 @@ Item {
             visible: false
             spacing: 6
             Label { text: "代理"; color: "#c9d1d9"; font.pixelSize: 12 }
-            TextField { id: proxyField; implicitHeight: 30; Layout.preferredWidth: 260; placeholderText: "如 http://127.0.0.1:7890（不需要就留空）"; text: view.settings.ytdlp_proxy || "" }
+            TextField { id: proxyField; implicitHeight: 30; Layout.preferredWidth: 260; placeholderText: "如 http://127.0.0.1:7890（不需要就留空）"; text: view.settings.ytdlp_proxy || ""; TextContextMenu { target: parent; onEmptyClipboard: view.say("剪贴板为空", true) } }
             Chip { text: "保存代理"; onClicked: api.send("POST", "/api/downloads/settings", {ytdlp_proxy: proxyField.text}, function (s) { view.settings = s; view.say("已保存", false) }) }
             Label { text: view.settings.has_cookies ? "Cookie：已导入" : "Cookie：未设置（YouTube 要求登录时需要）"; color: "#8b949e"; font.pixelSize: 12 }
             Chip { text: "导入 cookies.txt…"; onClicked: cookiesDialog.open() }

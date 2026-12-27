@@ -50,6 +50,8 @@ public:
     Q_INVOKABLE void saveCategories(const QStringList &directories);
     // download 把本机服务上的 /api/ 资源保存到本地文件（file:// 地址或路径），完成后发 downloadFinished（error 为空表示成功）。
     Q_INVOKABLE void download(const QString &path, const QUrl &target);
+    // 读取系统剪贴板纯文本（供下载页快捷粘贴链接及空剪贴板提示使用）。
+    Q_INVOKABLE QString clipboardText() const;
     static QNetworkRequest localRequest(const QString &path);
     // Shared platform/configured directory for protected native client state.
     static QString configurationDirectory();

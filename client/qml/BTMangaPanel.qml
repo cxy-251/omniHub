@@ -104,7 +104,7 @@ ColumnLayout {
 
     Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: "#8b949e"; font.pixelSize: 12; text: "搜索日漫、国漫和欧美漫画，点封面看作品、选择下载版本，再加入右侧列表。资料来自 Bangumi、MangaDex 和 Open Library；资源来自动漫花园、Nyaa 和 APIBay 漫画分类。" }
     RowLayout {
-        TextField { id: query; Layout.preferredWidth: 290; implicitHeight: 32; placeholderText: "漫画名，如 一人之下、蜘蛛侠、Spider-Man"; onAccepted: if (!inputMethodComposing) panel.search() }
+        TextField { id: query; Layout.preferredWidth: 290; implicitHeight: 32; placeholderText: "漫画名，如 一人之下、蜘蛛侠、Spider-Man"; onAccepted: if (!inputMethodComposing) panel.search(); TextContextMenu { target: parent } }
         ComboBox {
             implicitHeight: 32; implicitWidth: 190; font.pixelSize: 12; textRole: "label"; valueRole: "value"
             enabled: !panel.searching
@@ -202,8 +202,8 @@ ColumnLayout {
                 Chip { text: panel.manual ? "收起已有种子" : "已有种子／合并分卷…"; onClicked: panel.manual = !panel.manual }
                 ColumnLayout {
                     visible: panel.manual; Layout.fillWidth: true
-                    TextField { id: bookTitle; Layout.fillWidth: true; implicitHeight: 30; placeholderText: "书名（最终文件名）" }
-                    ScrollView { Layout.fillWidth: true; Layout.preferredHeight: 72; TextArea { id: sources; wrapMode: TextEdit.WrapAnywhere; placeholderText: "种子网址／磁力链接，一行一个" } }
+                    TextField { id: bookTitle; Layout.fillWidth: true; implicitHeight: 30; placeholderText: "书名（最终文件名）"; TextContextMenu { target: parent } }
+                    ScrollView { Layout.fillWidth: true; Layout.preferredHeight: 72; TextArea { id: sources; wrapMode: TextEdit.WrapAnywhere; placeholderText: "种子网址／磁力链接，一行一个"; TextContextMenu { target: parent } } }
                     RowLayout {
                         Chip { text: "本机种子…"; onClicked: torrentDialog.open() }
                         Chip { text: "保存到列表"; onClicked: panel.addBook() }

@@ -262,6 +262,45 @@ ColumnLayout {
         clearPlan()
     }
     Timer { id: analyzeTimer; interval: 300; onTriggered: if (panel.kind.id === "other") api.send("POST", "/api/downloads/analyze", {urls: panel.input, mode: "video", library: panel.values.library || ""}, function (r) { panel.analysis = r }) }
+    property string pasteHint: ""
+    property bool pasteHintWarn: false
+    Timer { id: pasteHintTimer; interval: 2600; onTriggered: panel.pasteHint = "" }
+    function showPasteHint(msg, warn) {
+        pasteHint = msg
+        pasteHintWarn = !!warn
+        pasteHintTimer.restart()
+    }
+    function pasteLinks() {
+        var raw = backendApi.clipboardText()
+        if (!raw || raw.trim() === "") {
+            showPasteHint("剪贴板为空", true)
+            return
+        }
+        var incoming = raw.split(/\r?\n/).map(function (s) { return s.trim() }).filter(function (s) { return s !== "" })
+        if (!incoming.length) {
+            showPasteHint("剪贴板为空", true)
+            return
+        }
+        var existing = panel.lines.slice()
+        var seen = {}
+        existing.forEach(function (line) { seen[line] = true })
+        var added = 0
+        incoming.forEach(function (line) {
+            if (!seen[line]) {
+                seen[line] = true
+                existing.push(line)
+                added++
+            }
+        })
+        if (added === 0) {
+            showPasteHint("剪贴板中的链接已在列表里", false)
+            return
+        }
+        urlInput.text = existing.join("\n")
+        urlInput.forceActiveFocus()
+        urlInput.cursorPosition = urlInput.text.length
+        showPasteHint("已追加 " + added + " 条", false)
+    }
 
     // 去向 + 说明（默认收起）
     RowLayout {
@@ -280,15 +319,35 @@ ColumnLayout {
     }
 
     // 链接（一行一个）
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        Label { text: "链接（一行一个）"; color: "#8b949e"; font.pixelSize: 12 }
+        Item { Layout.fillWidth: true }
+        Label {
+            visible: panel.pasteHint !== ""
+            text: panel.pasteHint
+            color: panel.pasteHintWarn ? "#d29922" : "#3fb950"
+            font.pixelSize: 12
+        }
+        Chip { text: "粘贴链接"; onClicked: panel.pasteLinks() }
+        Chip {
+            text: "清空"
+            visible: panel.input.length > 0
+            onClicked: { urlInput.text = ""; panel.pasteHint = "" }
+        }
+    }
     ScrollView {
         Layout.fillWidth: true
         implicitHeight: 110
         TextArea {
+            id: urlInput
             placeholderText: panel.scheme.input + "\n" + panel.scheme.placeholder
             text: panel.input
             wrapMode: TextEdit.WrapAnywhere; font.pixelSize: 13
             onTextChanged: if (text !== panel.input) { panel.input = text; analyzeTimer.restart(); if (panel.kind.id === "music") panel.clearPlan() }
             background: Rectangle { color: "#0d1117"; border.color: parent.activeFocus ? "#58a6ff" : "#30363d"; radius: 4 }
+            TextContextMenu { target: urlInput; onEmptyClipboard: panel.showPasteHint("剪贴板为空", true) }
         }
     }
 
@@ -325,6 +384,7 @@ ColumnLayout {
                     placeholderText: modelData.help || ""
                     text: panel.values[modelData.name] !== undefined ? String(panel.values[modelData.name]) : ""
                     onTextEdited: panel.set(modelData.name, text)
+                    TextContextMenu { target: parent; onEmptyClipboard: panel.showPasteHint("剪贴板为空", true) }
                 }
             }
         }
@@ -425,7 +485,7 @@ ColumnLayout {
         visible: panel.listable && !!panel.plan && panel.plan.mode === "audio"
         spacing: 6
         Label { text: "书名（音声里的专辑名）"; color: "#8b949e"; font.pixelSize: 12 }
-        TextField { implicitHeight: 30; Layout.preferredWidth: 360; font.pixelSize: 12; text: panel.bookName; onTextEdited: panel.bookName = text }
+        TextField { implicitHeight: 30; Layout.preferredWidth: 360; font.pixelSize: 12; text: panel.bookName; onTextEdited: panel.bookName = text; TextContextMenu { target: parent; onEmptyClipboard: panel.showPasteHint("剪贴板为空", true) } }
     }
     Rectangle {
         visible: panel.listable && !!panel.plan

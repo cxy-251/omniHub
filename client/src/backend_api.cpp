@@ -1,6 +1,8 @@
 #include "backend_api.h"
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -180,4 +182,9 @@ void BackendApi::download(const QString &path, const QUrl &target) {
         reply->deleteLater();
         emit downloadFinished(file, error);
     });
+}
+
+QString BackendApi::clipboardText() const {
+    const QClipboard *cb = QGuiApplication::clipboard();
+    return cb ? cb->text() : QString();
 }
