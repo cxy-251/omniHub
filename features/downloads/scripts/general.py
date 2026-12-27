@@ -709,9 +709,86 @@ def list_window(before):
     return f"{sy:04d}-{sm:02d}", filt
 
 
+_PID_RE = re.compile(r"_([0-9]{6,})(?:_[0-9]+)?\.[^./\\]+$")
+
+
+def gallerydl_entry(meta, scheme="x"):
+    return f"{meta.get('category', scheme)}{meta.get('tweet_id')}_{meta.get('retweet_id') or 0}_{meta.get('num')}"
+
+
+def x_live_state(archive_path):
+    """收集当前资源库里真正已入库（未软删）或仍在暂存区的 X 作品 ID 与精确 archive key。
+    用于在「读取列表」时剔除已在暂存区被丢弃的残留归档记录。"""
+    live_pids, live_entries = set(), set()
+    if not archive_path:
+        return live_pids, live_entries, False
+    root = os.path.dirname(os.path.dirname(os.path.abspath(archive_path)))
+    if os.path.basename(os.path.dirname(os.path.abspath(archive_path))) != ".omni_data":
+        return live_pids, live_entries, False
+
+    def add_filename(fn):
+        m = _PID_RE.search(fn)
+        if m:
+            live_pids.add(m.group(1))
+
+    # 1. 已入库图库（gallery/X/gallery.db 中未被软删的照片 + 磁盘未入库图片/短视频）
+    xgdb = os.path.join(root, "media_library", "gallery", "X", "gallery.db")
+    if os.path.isfile(xgdb):
+        import sqlite3
+        try:
+            with sqlite3.connect(f"file:{xgdb}?mode=ro", uri=True) as con:
+                for (fn,) in con.execute("SELECT filename FROM photos WHERE deleted_at IS NULL"):
+                    add_filename(fn)
+        except sqlite3.Error:
+            return live_pids, live_entries, False
+    for sub in ("media_library/gallery/X", "media_library/shortvideo/X"):
+        p = os.path.join(root, *sub.split("/"))
+        if not os.path.isdir(p):
+            continue
+        for dp, _, fs in os.walk(p):
+            for fn in fs:
+                if fn.endswith((".db", ".db-shm", ".db-wal", ".json")):
+                    continue
+                add_filename(fn)
+
+    # 2. 仍在暂存区里的批次（含文件及 download-meta-*.json 里的精确 archive key）
+    stg = os.path.join(root, "media_library", "staging")
+    if os.path.isdir(stg):
+        for batch_name in os.listdir(stg):
+            bdir = os.path.join(stg, batch_name)
+            if not os.path.isdir(bdir):
+                continue
+            for dp, _, fs in os.walk(bdir):
+                rel_dir = os.path.relpath(dp, bdir)
+                if rel_dir == ".incoming" or rel_dir.startswith(".incoming" + os.sep):
+                    continue
+                for fn in fs:
+                    if dp == bdir and fn.endswith(".json") and fn.startswith("download-meta-"):
+                        try:
+                            with open(os.path.join(dp, fn), encoding="utf-8") as mf:
+                                recs = json.load(mf)
+                            if isinstance(recs, list):
+                                for rec in recs:
+                                    if not isinstance(rec, dict):
+                                        continue
+                                    if isinstance(rec.get("omnihub_archive_entry"), str):
+                                        live_entries.add(rec["omnihub_archive_entry"])
+                                    for ent in rec.get("omnihub_archive_entries") or []:
+                                        if isinstance(ent, str):
+                                            live_entries.add(ent)
+                        except (OSError, ValueError):
+                            pass
+                        continue
+                    if fn in ("batch.json", "collection.json") or fn.endswith(".json"):
+                        continue
+                    add_filename(fn)
+    return live_pids, live_entries, True
+
+
 def write_social_plan(a, scheme):
     """图文平台读取列表：每个作者按月份列出帖子数、图片数、已下载过的张数和几条正文样例，给用户按月勾选（只读不下载）。
-    一次只读最近 12 个月（--list-before 给出时读那之前的 12 个月，接在 --list-from 的列表后面），大号不用翻完整个媒体页。"""
+    一次只读最近 12 个月（--list-before 给出时读那之前的 12 个月，接在 --list-from 的列表后面），大号不用翻完整个媒体页。
+    已下载仅统计已入库或仍在暂存区的内容；在暂存区丢弃过的残留归档条目会被自动清理，不再误标为已下载。"""
     conf = SOCIAL[scheme]
     start, window = list_window(a.list_before)
     old = {}
@@ -724,6 +801,8 @@ def write_social_plan(a, scheme):
         import sqlite3
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as con:
             done = {r[0] for r in con.execute("SELECT entry FROM archive")}
+    live_pids, live_entries, live_ok = x_live_state(a.archive) if (scheme == "x" and done) else (set(), set(), True)
+    stale_entries = set()
     new_months, errors = [], 0
     for i, url in enumerate(a.urls):
         url = social_url(url, conf)
@@ -743,8 +822,13 @@ def write_social_plan(a, scheme):
             mo = by_month.setdefault(day[:7], {"posts": set(), "images": 0, "videos": 0, "done": 0, "samples": [], "author": author})
             mo["posts"].add(pid)
             mo["videos" if meta.get("type") in conf.get("video_types", ()) else "images"] += 1
-            if f"{meta.get('category', scheme)}{meta.get('tweet_id')}_{meta.get('retweet_id') or 0}_{meta.get('num')}" in done:
-                mo["done"] += 1
+            entry = gallerydl_entry(meta, scheme)
+            if entry in done:
+                tid = str(meta.get("tweet_id") or "")
+                if scheme != "x" or not live_ok or entry in live_entries or pid in live_pids or tid in live_pids:
+                    mo["done"] += 1
+                else:
+                    stale_entries.add(entry)
             if text not in mo["samples"] and len(mo["samples"]) < 3:
                 mo["samples"].append(text)
         log(f"{url}：{start} 起的 12 个月里 {len(rows)} 张，{len(by_month)} 个月有图")
@@ -752,6 +836,14 @@ def write_social_plan(a, scheme):
             mo = by_month[month]
             new_months.append({"id": f"u{i}-{month}", "url": url, "author": mo["author"], "month": month, "posts": len(mo["posts"]),
                            "images": mo["images"], "videos": mo["videos"], "done": mo["done"], "samples": mo["samples"], "picked": True})
+    if stale_entries and db and os.path.isfile(db):
+        import sqlite3
+        try:
+            with sqlite3.connect(db) as con:
+                con.executemany("DELETE FROM archive WHERE entry = ?", [(e,) for e in stale_entries])
+            log(f"已从 X 下载记录中清理 {len(stale_entries)} 条暂存区已丢弃/未入库条目")
+        except sqlite3.Error as e:
+            log(f"清理 X 过期归档记录失败：{e}")
     months = (old.get("months") or []) + new_months
     # list_start：已经读到哪个月（再往前读时从这里接着）；older_empty：这次往前读的 12 个月一张都没有
     plan = {"urls": a.urls, "mode": "social", "months": months, "list_start": start, "older_empty": bool(old) and not new_months,
@@ -847,8 +939,13 @@ def gallerydl(urls, a, scheme="x", url_filters=None):
             os.makedirs(folder, exist_ok=True)
             shutil.move(path, dest)
             rec = {kk: v for kk, v in meta.items() if kk not in META_DROP}
+            entry = gallerydl_entry(meta, scheme)
+            rel_dest = os.path.relpath(dest, a.batch)
             if not embed_info(dest, rec, {"OMNIHUB_MODE": "social"}, {"artist": author, "title": text}):
-                a.meta_records.append({**rec, "omnihub_file": os.path.relpath(dest, a.batch)})
+                a.meta_records.append({**rec, "omnihub_file": rel_dest, "omnihub_archive_entry": entry})
+            elif meta.get("tweet_id"):
+                # 即使成功写入媒体内嵌标签，也在批次元数据留一条轻量归档映射，方便暂存区删除时准确清理 archive
+                a.meta_records.append({"omnihub_file": rel_dest, "omnihub_archive_entry": entry})
             files.append(dest)
         if images:   # 进这个平台的图库：<作者>/<日期>_<正文>_<编号>_NN.jpg；帖子的记录收进批次元数据（图片写不进标签）
             gallery_dir = os.path.join(a.batch, "gallery", conf["dir"])
@@ -858,13 +955,15 @@ def gallerydl(urls, a, scheme="x", url_filters=None):
                 with open(os.path.join(gallery_dir, "collection.json"), "w", encoding="utf-8") as f:
                     json.dump({"name": conf["dir"], "nsfw": bool(conf.get("nsfw"))}, f, ensure_ascii=False)
             names = []
+            entries = []
             for k, (path, meta) in enumerate(images, 1):
                 dest = os.path.join(author_dir, f"{base}_{k:02d}{os.path.splitext(path)[1].lower()}")
                 shutil.move(path, dest)
                 files.append(dest)
                 names.append(os.path.relpath(dest, gallery_dir))
+                entries.append(gallerydl_entry(meta, scheme))
             rec = {kk: v for kk, v in images[0][1].items() if kk not in META_DROP and kk not in ("num", "filename", "extension", "width", "height")}
-            a.meta_records.append({**rec, "omnihub_files": names, "omnihub_gallery": conf["dir"]})
+            a.meta_records.append({**rec, "omnihub_files": names, "omnihub_archive_entries": entries, "omnihub_gallery": conf["dir"]})
     shutil.rmtree(incoming, ignore_errors=True)
     return files, skipped, errors
 

@@ -7,6 +7,7 @@
 package staging
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -273,7 +274,9 @@ func appendMeta(root, batch, src string) (int, error) {
 	var buf []byte
 	for _, item := range items {
 		var obj map[string]any
-		if json.Unmarshal(item, &obj) != nil {
+		dec := json.NewDecoder(bytes.NewReader(item))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil || obj == nil {
 			obj = map[string]any{"value": item}
 		}
 		obj["omnihub_batch"], obj["omnihub_imported"] = batch, now

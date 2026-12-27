@@ -85,6 +85,7 @@ func (r *Router) handleStaging(w http.ResponseWriter, req *http.Request) {
 	}
 	switch action {
 	case "delete":
+		prunePlan, _ := staging.PrepareXArchivePrune(lib.RootPath, in.Batch, in.Paths)
 		var targets []string
 		if len(in.Paths) == 0 {
 			dir, err := staging.BatchDir(lib.RootPath, in.Batch)
@@ -107,6 +108,9 @@ func (r *Router) handleStaging(w http.ResponseWriter, req *http.Request) {
 			if err := platform.Trash(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failed++
 			}
+		}
+		if failed == 0 && prunePlan != nil {
+			_ = prunePlan.Apply()
 		}
 		writeJSON(w, http.StatusOK, map[string]int{"trashed": len(targets) - failed, "failed": failed})
 	case "collect", "import":
