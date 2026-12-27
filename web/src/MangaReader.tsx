@@ -3,6 +3,7 @@ import { api, request, type Status } from './api';
 import { chip, notify, store, stored } from './ui';
 import { MangaWindow } from './mangaWindow';
 import { mangaOpenKey as openKey, type Book } from './mangaState';
+import MangaTraceStudio from './MangaTraceStudio';
 
 type Page = { index: number; chapter_index: number; entry: string };
 type Chapter = { title: string; first_page: number; pages: number };
@@ -108,6 +109,7 @@ function BookReader({ book, docked, canDock, onClose, onToggleDock }: { book: Bo
   const [saveError, setSaveError] = useState('');
   const [notice, setNotice] = useState('');
   const [coverPending, setCoverPending] = useState(false);
+  const [tracingIndex, setTracingIndex] = useState<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const pages = useRef(new Map<number, Page>());
   const restore = useRef<{ page: number; ratio: number } | undefined>(undefined);
@@ -352,6 +354,7 @@ function BookReader({ book, docked, canDock, onClose, onToggleDock }: { book: Bo
   // 键盘：鼠标在阅读器上（停靠小窗时）或全屏阅读时才响应，免得抢走旁边页面的按键
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (tracingIndex !== null) return;
       if (!hovered.current && docked) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
@@ -367,6 +370,7 @@ function BookReader({ book, docked, canDock, onClose, onToggleDock }: { book: Bo
   const fullscreen = () => { if (document.fullscreenElement) void document.exitFullscreen(); else void shell.current?.requestFullscreen?.().catch(() => notify('这个浏览器不支持网页全屏')); };
   // 「⋯」里的阅读工具。以后的工具（比如框选截取画面）加在这个列表里。
   const tools: { label: string; show: boolean; run(): void }[] = [
+    { label: '🎨 临摹当前页（不伤原图）', show: !!(boot && currentPage), run: () => { setMenu(false); setTracingIndex(pageIndex); } },
     { label: '当前页设为封面', show: !!boot?.userID && !book.read_only, run: () => void setCover() },
     { label: '恢复默认封面', show: !!boot?.userID && !book.read_only, run: () => void setCover(true) },
     { label: '打开原图', show: !!(boot && currentPage), run: () => { if (boot && currentPage) globalThis.open(`/api/media/manga/page?${new URLSearchParams({ path: book.logical_path, entry: currentPage.entry, version: boot.version })}`, '_blank', 'noopener'); } },
@@ -406,6 +410,7 @@ function BookReader({ book, docked, canDock, onClose, onToggleDock }: { book: Bo
       <div className={`${bar} flex items-center gap-1 border-b border-white/10 px-1 py-1`}>
         <button className={iconButton} onClick={onClose} title="返回书架（Esc）">←</button>
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={book.title}>{book.title}</p>{chapterLabel ? <p className="truncate text-xs text-[#8b949e]">{chapterLabel}</p> : null}</div>
+        {boot && currentPage ? <button className={iconButton} onClick={() => { hideMenu(); setTracingIndex(pageIndex); }} title="在独立图层用笔临摹本页（不修改原漫画）">🎨 临摹</button> : null}
         {canDock ? <button className={iconButton} onClick={onToggleDock} title={docked ? '铺满整个页面阅读' : '缩成右侧小窗，左边照常浏览'}>{docked ? '⤢' : '⤡'}</button> : null}
         <button className={iconButton} onClick={() => setSheet(sheet === 'more' ? '' : 'more')} title="更多工具">⋯</button>
       </div>
@@ -435,5 +440,15 @@ function BookReader({ book, docked, canDock, onClose, onToggleDock }: { book: Bo
       </div> : null}
       {sheet === 'more' ? <>{tools.filter(t => t.show).map(t => <button key={t.label} className="block w-full rounded px-3 py-2 text-left hover:bg-white/10" disabled={coverPending} onClick={() => { t.run(); setSheet(''); }}>{t.label}</button>)}</> : null}
     </div> : null}
+    {tracingIndex !== null && boot && pages.current.get(tracingIndex) ? (
+      <MangaTraceStudio
+        src={`/api/media/manga/page?${new URLSearchParams({ path: book.logical_path, entry: pages.current.get(tracingIndex)!.entry, version: boot.version })}`}
+        pageNumber={tracingIndex + 1}
+        totalPages={boot.total}
+        onPrevPage={tracingIndex > 0 ? () => { const p = tracingIndex - 1; goTo(p); setTracingIndex(p); } : undefined}
+        onNextPage={tracingIndex < boot.total - 1 ? () => { const p = tracingIndex + 1; goTo(p); setTracingIndex(p); } : undefined}
+        onClose={() => setTracingIndex(null)}
+      />
+    ) : null}
   </div>;
 }
