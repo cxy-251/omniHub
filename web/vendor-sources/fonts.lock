@@ -1,4 +1,13 @@
-# 网页端离线阅读字体（按固定版本从 npm 下载；第三列是 npm 登记的 sha512 完整性校验值）。
+# 网页端离线阅读与实用硬笔/楷书/行书字帖字体（按固定版本从 npm 下载；第三列是 npm 登记的 sha512 完整性校验值）。
 # 由 scripts/fetch-web-vendor.sh 读取并解压所需的 CSS 与 .woff2 分片到 web/vendor/fonts/。
+# 入门 · 硬笔楷书
 lxgw-wenkai-screen-webfont 1.7.0 sha512-xvfF4V26Mb335xKg3uxljz+V2nq4F5ek0ku9pmyKgT0Dzo/d2rHi7WpnqgvM9mlXAcAKOrxrcDmUZiIs/ZQ9bQ==
+@chinese-fonts/ysyrxk 3.0.0 sha512-nYKWE1AaNO7+/nZwVKfcg2yAAJ5nQe7Be9lSYDZT3xTAJYws9mCv9ZnCdGUnRAezc/SA2TZGFptIa3VTH+2fag==
+# 楷书 · 软硬兼修
+@chinese-fonts/jxzk 3.0.0 sha512-5ccBIA47oC/wvNpFP8fS3mlSIRm8YKRyQe4ph4SL0B5Jjy3ExNJTPNlviZbHMdiV3lP9WH/coLWEjAiZsNr6Hg==
 @fontsource/ma-shan-zheng 6.0.0 sha512-ZDweydplF3XiRwyaTvwiZOrl7b1nK/s7a+MoG+pZgxtSkyelM+hXM7ezCnawyos4jb7pjS9UGCzeXWX9dF5LJg==
+# 日常 · 行楷 / 行书
+@chinese-fonts/rmjzqpybxs 3.0.0 sha512-7pw6PJQ2tli252u0S8yzFKet2rNP9V1qNw5c7Skt5bVFIoYqBeMOAHCv4LWEHuCDXiyHNB2rApPeZoRY2e4s2Q==
+@fontsource/long-cang 6.0.0 sha512-Fpup0RqqVjRfalvLowZU0eR72INELt/hDM9xo55l8jR4ma5dTFOvvjGlAPg3Gm7JUov2bQAE5dcHOaPMODSHfQ==
+@chinese-fonts/hlxsjt 3.0.0 sha512-hLJbzz6BltktRA44rtufO1NdEi9M/KByX1KH33iqSJD68vwZLqtpQSW3Lqam+Dt/fi9Ubn4Ln73otoWgB58dmw==
+@fontsource/zhi-mang-xing 6.0.0 sha512-WALSdLoElaO7k/Sx7+76oGmnSm5WxCrgfcmfOGyYH/f2cD2JhzV63w7kJxtZpCS4hX8N/mFSI9RXqZKYzjJ99Q==

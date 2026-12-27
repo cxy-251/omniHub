@@ -48,7 +48,7 @@ cp "$TMP/apply/data/src/emulator.js" "$DEST/data/src/emulator.js"
 cp "$DEST/data/localization/zh-CN.json" "$DEST/data/localization/zh.json"
 echo "web vendor ready: $DEST"
 
-# 下载并提取离线阅读字体（文楷 & 毛笔楷书）到 web/vendor/fonts/
+# 下载并提取离线阅读与书法字帖字体到 web/vendor/fonts/
 FONTS_LOCK=$ROOT/web/vendor-sources/fonts.lock
 FONTS_DEST=$OUT/fonts
 if [ -f "$FONTS_LOCK" ]; then
@@ -59,7 +59,9 @@ if [ -f "$FONTS_LOCK" ]; then
         base=${name##*/}
         tgz=$CACHE/$base-$version.tgz
         if [ ! -f "$tgz" ]; then
-            curl -sSfL --retry 3 -o "$tgz.part" "https://registry.npmjs.org/$name/-/$base-$version.tgz"
+            if ! curl -sSfL --connect-timeout 8 --max-time 35 --retry 1 -o "$tgz.part" "https://registry.npmjs.org/$name/-/$base-$version.tgz"; then
+                curl -sSfL --connect-timeout 10 --max-time 60 --retry 2 -o "$tgz.part" "https://registry.npmmirror.com/$name/-/$base-$version.tgz"
+            fi
             mv "$tgz.part" "$tgz"
         fi
         actual="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
@@ -75,10 +77,16 @@ if [ -f "$FONTS_LOCK" ]; then
             mkdir -p "$FONTS_DEST/lxgw-wenkai-screen/files"
             cp "$TMP/fontpkg/package/lxgwwenkaiscreen.css" "$FONTS_DEST/lxgw-wenkai-screen/font.css"
             cp "$TMP/fontpkg/package/files"/lxgwwenkaiscreen-subset-*.woff2 "$FONTS_DEST/lxgw-wenkai-screen/files/"
-        elif [ "$name" = "@fontsource/ma-shan-zheng" ]; then
-            mkdir -p "$FONTS_DEST/ma-shan-zheng/files"
-            cp "$TMP/fontpkg/package/400.css" "$FONTS_DEST/ma-shan-zheng/font.css"
-            cp "$TMP/fontpkg/package/files"/*.woff2 "$FONTS_DEST/ma-shan-zheng/files/"
+        elif [ "${name#@fontsource/}" != "$name" ]; then
+            mkdir -p "$FONTS_DEST/$base/files"
+            cp "$TMP/fontpkg/package/400.css" "$FONTS_DEST/$base/font.css"
+            cp "$TMP/fontpkg/package/files"/*.woff2 "$FONTS_DEST/$base/files/"
+        elif [ "${name#@chinese-fonts/}" != "$name" ]; then
+            css_file=$(find "$TMP/fontpkg/package/dist" -name "result.css" | head -n 1)
+            css_dir=$(dirname "$css_file")
+            mkdir -p "$FONTS_DEST/$base"
+            cp "$css_file" "$FONTS_DEST/$base/font.css"
+            cp "$css_dir"/*.woff2 "$FONTS_DEST/$base/"
         fi
     done < "$FONTS_LOCK"
     echo "web fonts ready: $FONTS_DEST"

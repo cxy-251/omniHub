@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import type DOMPurifyType from 'dompurify';
 import { api, request } from './api';
 import { usePaged } from './paged';
 import VirtualGrid from './VirtualGrid';
 import ChannelBar from './ChannelBar';
 import { button, chip, divider, notify, select, store, stored } from './ui';
+import CalligraphyPad from './CalligraphyPad';
 import './novels.css';
+
+let epubPurifyPromise: Promise<typeof DOMPurifyType> | undefined;
+function loadEpubPurify() {
+  epubPurifyPromise ??= import('dompurify').then(m => m.default);
+  return epubPurifyPromise;
+}
 
 const NOVEL_FONT_SHEETS = [
   '/vendor/fonts/lxgw-wenkai-screen/font.css',
@@ -28,7 +36,11 @@ type Novel = { id: string; title: string; category: string; format: string; libr
 type Category = { category: string; count: number };
 
 export default function TextPage({ active }: { active: boolean }) {
-  const [part, setPart] = useState<'novels' | 'docs'>(() => linkedDoc() ? 'docs' : linkedBook() ? 'novels' : stored('omnihub.text.part', 'novels'));
+  const [part, setPart] = useState<'novels' | 'docs'>(() => {
+    if (linkedDoc()) return 'docs';
+    if (linkedBook()) return 'novels';
+    return stored<string>('omnihub.text.part', 'novels') === 'docs' ? 'docs' : 'novels';
+  });
   useEffect(() => store('omnihub.text.part', part), [part]);
   if (!active) return null;
   // 小说/文档的切换放进各自工具条的最前面，不单独占一行。
@@ -161,7 +173,7 @@ function BookReader({ book, onClose }: { book: Novel; onClose(): void }) {
     ensureNovelFontsLoaded(document);
     if (!sessionStorage.getItem('omnihub.novel.hint')) {
       sessionStorage.setItem('omnihub.novel.hint', '1');
-      notify('轻点屏幕中间呼出目录与排版，点两侧翻屏');
+      notify('轻点屏幕任意处呼出 / 收起阅读控件');
     }
   }, []);
   useEffect(() => {
@@ -333,20 +345,127 @@ function useLook() {
 
 type LookState = ReturnType<typeof useLook>;
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const node = target as (Node & { closest?: (s: string) => Element | null }) | null;
+  if (!node) return false;
+  const el = typeof node.closest === 'function' ? node : node.parentElement;
+  return Boolean(el && typeof el.closest === 'function' && el.closest('a, button, input, select, summary'));
+}
+
+function extractVisibleProse(container: HTMLElement | null | undefined, scroller: HTMLElement | null | undefined): string {
+  const sel = window.getSelection()?.toString().trim();
+  if (sel) return sel;
+  if (!container) return '';
+  const scrollerRect = scroller?.getBoundingClientRect();
+  const topBound = scrollerRect ? scrollerRect.top : 0;
+  const bottomBound = scrollerRect ? scrollerRect.bottom : window.innerHeight;
+  const candidates = Array.from(container.querySelectorAll('h1, h2, h3, h4, p, blockquote, li, div'));
+  const visible: string[] = [];
+  let total = 0;
+  for (const el of candidates) {
+    // Only extract leaf text blocks so nested wrappers (e.g. blockquote > p) are never duplicated.
+    if (el.querySelector('h1, h2, h3, h4, p, blockquote, li, div')) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0 || rect.bottom < topBound + 14 || rect.top > bottomBound - 8) continue;
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!txt) continue;
+    visible.push(txt);
+    total += txt.length;
+    if (total >= 140) break;
+  }
+  const combined = visible.join('\n') || (container.innerText || '').trim();
+  return combined.slice(0, 240);
+}
+
+async function sanitizeEpubChapter(rawHtml: string, chapterUrl: string, assetBase: string): Promise<string> {
+  const DOMPurify = await loadEpubPurify();
+  const parsed = new DOMParser().parseFromString(rawHtml, 'text/html');
+  const baseUrl = new URL(chapterUrl, window.location.origin);
+
+  const resolveSafeAsset = (rawRef: string): string => {
+    const trimmed = rawRef.trim();
+    if (!trimmed) return '';
+    if (/^data:image\/(png|jpeg|jpg|gif|webp|avif);base64,/i.test(trimmed)) return trimmed;
+    try {
+      const resolved = new URL(trimmed, baseUrl);
+      if (resolved.origin === window.location.origin && resolved.pathname.startsWith(assetBase)) {
+        return resolved.pathname + resolved.search;
+      }
+    } catch { /* ignore invalid url */ }
+    return '';
+  };
+
+  for (const svg of Array.from(parsed.body.querySelectorAll('svg'))) {
+    const imgNode = svg.querySelector('image');
+    if (imgNode && !(svg.textContent || '').trim()) {
+      const rawHref = imgNode.getAttribute('href') || imgNode.getAttribute('xlink:href') || '';
+      const safe = resolveSafeAsset(rawHref);
+      if (safe) {
+        const img = parsed.createElement('img');
+        img.setAttribute('src', safe);
+        img.setAttribute('alt', '');
+        svg.replaceWith(img);
+        continue;
+      }
+    }
+    svg.remove();
+  }
+
+  for (const img of Array.from(parsed.body.querySelectorAll('img'))) {
+    const safe = resolveSafeAsset(img.getAttribute('src') || '');
+    if (safe) img.setAttribute('src', safe);
+    else img.removeAttribute('src');
+  }
+
+  for (const a of Array.from(parsed.body.querySelectorAll('a'))) {
+    const href = (a.getAttribute('href') || '').trim();
+    if (!href || href.startsWith('#')) continue;
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (resolved.origin === window.location.origin && resolved.pathname.startsWith(assetBase)) {
+        const rel = decodeURIComponent(resolved.pathname.slice(assetBase.length));
+        a.setAttribute('href', '#');
+        a.setAttribute('data-epub-entry', rel);
+        if (resolved.hash) a.setAttribute('data-epub-hash', resolved.hash.slice(1));
+      } else if (/^https?:\/\//i.test(resolved.href)) {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noreferrer');
+      } else {
+        a.removeAttribute('href');
+      }
+    } catch {
+      a.removeAttribute('href');
+    }
+  }
+
+  return DOMPurify.sanitize(parsed.body.innerHTML, {
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'link', 'meta', 'base'],
+    FORBID_ATTR: ['style', 'onerror', 'onload', 'onclick', 'onmouseover', 'class'],
+    ADD_ATTR: ['data-epub-entry', 'data-epub-hash', 'target', 'rel'],
+  });
+}
+
 function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
   book: Novel; saved: Saved; save(body: Record<string, number>): void; onClose(): void; look: LookState; error: string;
 }) {
   const [info, setInfo] = useState<Epub>();
   const [chapter, setChapter] = useState(saved.position?.chapter_index ?? 0);
+  const [chapterHtml, setChapterHtml] = useState('');
+  const [loadingChapter, setLoadingChapter] = useState(false);
   const [error, setError] = useState('');
   const [hud, setHud] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
-  const frame = useRef<HTMLIFrameElement>(null);
+  const [practiceOpen, setPracticeOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<'split' | 'read' | 'write'>('split');
+  const [copyText, setCopyText] = useState('');
+  const [selectedText, setSelectedText] = useState('');
+  const scroller = useRef<HTMLDivElement>(null);
+  const article = useRef<HTMLElement>(null);
   const tocActive = useRef<HTMLButtonElement>(null);
   const restore = useRef(saved.position?.scroll_ratio ?? 0);
   const ratio = useRef(0);
-  const hudRef = useRef({ hud, tocOpen, open: look.open });
-  hudRef.current = { hud, tocOpen, open: look.open };
+  const downPt = useRef({ x: 0, y: 0, t: 0, id: -1, lastHandled: 0 });
+  const touchPt = useRef({ x: 0, y: 0, t: 0 });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -363,7 +482,7 @@ function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
 
   const go = (index: number) => {
     if (!info || index < 0 || index >= info.chapters.length) return;
-    restore.current = 0; ratio.current = 0; setChapter(index);
+    restore.current = 0; ratio.current = 0; setSelectedText(''); setChapter(index);
     save({ chapter_index: index, scroll_ratio: 0 });
   };
   const keys = useRef(go);
@@ -378,116 +497,115 @@ function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
       if (e.key === 'Escape') {
         if (tocOpen) setTocOpen(false);
         else if (look.open) look.closePanel();
+        else if (practiceOpen) setPracticeOpen(false);
         else if (hud) setHud(false);
         else onClose();
         return;
       }
-      if ((e.target as HTMLElement).tagName === 'SELECT') return;
+      if ((e.target as HTMLElement).tagName === 'SELECT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return;
       if (e.key === 'ArrowLeft') keys.current(latest.current.chapter - 1);
       else if (e.key === 'ArrowRight') keys.current(latest.current.chapter + 1);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hud, tocOpen, look, onClose]);
+  }, [hud, tocOpen, practiceOpen, look, onClose]);
 
-  // 章节页面同源（sandbox 允许同源、禁止脚本），加载后注入离线字体、排版与纸张配色。
-  const styleFrame = () => {
-    const doc = frame.current?.contentDocument;
-    if (!doc?.documentElement) return;
-    ensureNovelFontsLoaded(doc);
-    let style = doc.getElementById('omnihub-look') as HTMLStyleElement | null;
-    if (!style) { style = doc.createElement('style'); style.id = 'omnihub-look'; doc.head?.appendChild(style); }
-    const t = look.theme;
-    style.textContent = `
-      html {
-        font-size: ${look.size}px !important;
-        background: ${t.stage} !important;
-        color-scheme: ${t.dark ? 'dark' : 'light'};
-      }
-      body {
-        max-width: ${look.width.css} !important;
-        min-height: 100vh !important;
-        margin: 0 auto !important;
-        padding: 2em 2.4em 4.5em !important;
-        background: ${t.page} !important;
-        color: ${t.text} !important;
-        border-left: 1px solid ${t.border} !important;
-        border-right: 1px solid ${t.border} !important;
-        line-height: ${look.lineHeight} !important;
-        letter-spacing: ${look.letterSpacing}em !important;
-        font-size: 1rem !important;
-        font-family: ${look.font.family} !important;
-        text-rendering: optimizeLegibility;
-      }
-      body, p, div, span, li, blockquote, dd, dt, td, th, h1, h2, h3, h4, h5, h6 {
-        font-family: ${look.font.family} !important;
-        color: inherit !important;
-        border-color: ${t.border} !important;
-      }
-      p, div, span, li, blockquote, dd, dt, td, th, h1, h2, h3, h4, h5, h6 {
-        background-color: transparent !important;
-      }
-      p { line-height: ${look.lineHeight} !important; margin: 0.65em 0 !important; }
-      h1, h2, h3 { line-height: 1.4 !important; margin: 1.1em 0 0.7em !important; font-weight: 600 !important; }
-      h1 { font-size: 1.4em !important; padding-bottom: 0.35em !important; border-bottom: 1px solid ${t.border} !important; }
-      h2 { font-size: 1.22em !important; }
-      blockquote { border-left: 3px solid ${t.border} !important; padding-left: 1em !important; color: ${t.muted} !important; }
-      pre, code { font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace !important; letter-spacing: 0 !important; }
-      a { color: ${t.link} !important; text-decoration: underline; }
-      img { display: block; max-width: 100%; height: auto; margin: 0.8em auto; border-radius: 6px; }
-      @media (max-width: 760px) {
-        html { background: ${t.page} !important; }
-        body {
-          max-width: none !important;
-          margin: 0 !important;
-          padding: 18px 18px 56px !important;
-          border: 0 !important;
+  useEffect(() => {
+    const onSel = () => {
+      const sel = window.getSelection()?.toString().trim() || '';
+      setSelectedText(sel.length >= 1 && sel.length <= 400 ? sel : '');
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => document.removeEventListener('selectionchange', onSel);
+  }, []);
+
+  // 加载并清理当前章节 HTML，直接渲染到主页面容器（无 iframe 跨帧问题）。
+  useEffect(() => {
+    if (!info || !info.chapters[chapter]) return;
+    const controller = new AbortController();
+    const url = info.asset_base + info.chapters[chapter].entry.split('/').map(encodeURIComponent).join('/');
+    setLoadingChapter(true);
+    setError('');
+    fetch(url, { signal: controller.signal })
+      .then(r => { if (!r.ok) throw new Error(`读取章节失败（HTTP ${r.status}）`); return r.text(); })
+      .then(raw => sanitizeEpubChapter(raw, url, info.asset_base))
+      .then(html => {
+        if (controller.signal.aborted) return;
+        setChapterHtml(html);
+        setLoadingChapter(false);
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) {
+          setLoadingChapter(false);
+          setError(e.message);
         }
-      }
-    `;
-  };
-  useEffect(styleFrame, [look.size, look.theme, look.font, look.lineHeight, look.letterSpacing, look.width]); // eslint-disable-line react-hooks/exhaustive-deps
+      });
+    return () => controller.abort();
+  }, [info, chapter]);
 
-  const onLoad = () => {
-    styleFrame();
-    const win = frame.current?.contentWindow, doc = frame.current?.contentDocument;
-    if (!win || !doc) return;
-    const max = () => Math.max(1, doc.documentElement.scrollHeight - win.innerHeight);
-    if (restore.current > 0) win.scrollTo(0, restore.current * max());
-    let timer = 0;
-    win.addEventListener('scroll', () => {
-      ratio.current = Math.min(1, win.scrollY / max());
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => latest.current.save({ chapter_index: latest.current.chapter, scroll_ratio: ratio.current }), 1000);
-    });
-    let downX = 0, downY = 0;
-    doc.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
-    doc.addEventListener('click', e => {
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
-      if (win.getSelection()?.toString()) return;
-      if ((e.target as HTMLElement | null)?.closest('a, button, input, select, summary')) return;
-      if (hudRef.current.tocOpen || hudRef.current.open || hudRef.current.hud) {
-        setTocOpen(false);
-        look.closePanel();
-        setHud(false);
-        return;
-      }
-      const x = e.clientX, w = win.innerWidth || 1;
-      if (x < w * 0.22) {
-        if (win.scrollY <= 2) keys.current(latest.current.chapter - 1);
-        else win.scrollBy({ top: -win.innerHeight * 0.88, behavior: 'smooth' });
-      } else if (x > w * 0.78) {
-        if (win.scrollY + win.innerHeight >= doc.documentElement.scrollHeight - 4) keys.current(latest.current.chapter + 1);
-        else win.scrollBy({ top: win.innerHeight * 0.88, behavior: 'smooth' });
+  // 章节渲染后恢复滚动断点，或在首次进入练字模式时摘取第一段文字。
+  useEffect(() => {
+    if (!chapterHtml || !scroller.current) return;
+    const el = scroller.current;
+    requestAnimationFrame(() => {
+      const max = Math.max(1, el.scrollHeight - el.clientHeight);
+      if (restore.current > 0) {
+        el.scrollTo(0, restore.current * max);
       } else {
-        setHud(true);
+        el.scrollTo(0, 0);
+      }
+      if (practiceOpen && !copyText) {
+        setCopyText(extractVisibleProse(article.current, el) || info?.chapters[chapter]?.title || book.title);
       }
     });
-    win.addEventListener('keydown', e => {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Escape') {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key }));
-      }
-    });
+  }, [chapterHtml]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const scrollSaveTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(scrollSaveTimer.current), []);
+  const handleScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const max = Math.max(1, el.scrollHeight - el.clientHeight);
+    ratio.current = Math.min(1, el.scrollTop / max);
+    window.clearTimeout(scrollSaveTimer.current);
+    scrollSaveTimer.current = window.setTimeout(() => {
+      latest.current.save({ chapter_index: latest.current.chapter, scroll_ratio: ratio.current });
+    }, 1000);
+  };
+
+  const openPracticeWith = (text?: string) => {
+    const picked = (text ?? '').trim() || extractVisibleProse(article.current, scroller.current) || info?.chapters[chapter]?.title || book.title;
+    setCopyText(picked);
+    setPracticeOpen(true);
+    setMobileView('split');
+    setHud(false);
+    look.closePanel();
+    setSelectedText('');
+  };
+
+  const handleStageTap = (target: EventTarget | null) => {
+    if (practiceOpen) return;
+    const node = target as (Node & { closest?: (s: string) => Element | null }) | null;
+    const el = node && typeof node.closest === 'function' ? node : node?.parentElement;
+    const anchor = el?.closest?.('a[data-epub-entry]') as HTMLAnchorElement | null;
+    if (anchor) {
+      const targetEntry = anchor.getAttribute('data-epub-entry') || '';
+      const idx = info?.chapters.findIndex(c => c.entry === targetEntry) ?? -1;
+      if (idx >= 0) go(idx);
+      return;
+    }
+    const now = Date.now();
+    if (now - downPt.current.lastHandled < 280) return;
+    if (window.getSelection()?.toString()) return;
+    if (isInteractiveTarget(target)) return;
+    downPt.current.lastHandled = now;
+    if (tocOpen || look.open || hud) {
+      setTocOpen(false);
+      look.closePanel();
+      setHud(false);
+      return;
+    }
+    setHud(true);
   };
 
   const t = look.theme;
@@ -503,17 +621,92 @@ function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
         <p className="opacity-75">这本书没有可显示的章节。</p>
         <button className={button} onClick={onClose}>← 返回书架</button>
       </div> : <>
-        <div className="novel-reader-stage">
-          <iframe ref={frame} key={chapter} onLoad={onLoad} className="novel-stage-frame" title={currentTitle}
-            sandbox="allow-same-origin" src={info.asset_base + info.chapters[chapter].entry.split('/').map(encodeURIComponent).join('/')} />
+        {practiceOpen ? <div className="novel-practice-bar" style={{ background: hudSurface, color: t.text }}>
+          <button className="novel-hud-btn" onClick={() => setPracticeOpen(false)}>← 纯阅读</button>
+          <div className="flex shrink-0 items-center gap-1 md:hidden">
+            <button className={`novel-hud-btn ${mobileView === 'split' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('split')}>分栏</button>
+            <button className={`novel-hud-btn ${mobileView === 'read' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('read')}>看书</button>
+            <button className={`novel-hud-btn ${mobileView === 'write' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('write')}>练字</button>
+          </div>
+          <span className="hidden min-w-0 flex-1 truncate text-sm font-medium md:inline" style={{ fontFamily: "'LXGW WenKai Screen', serif" }}>
+            {info.title || book.title} · {currentTitle}
+          </span>
+          <button className="novel-hud-btn" onClick={() => openPracticeWith(selectedText)} title="把当前屏或选中文字铺入字帖">
+            {selectedText ? '✍ 临摹选中' : '✍ 摘本页'}
+          </button>
+          <button className="novel-hud-btn" disabled={chapter === 0} onClick={() => go(chapter - 1)}>上一章</button>
+          <button className="novel-hud-btn" disabled={chapter >= info.chapters.length - 1} onClick={() => go(chapter + 1)}>下一章</button>
+          <button className="novel-hud-btn" onClick={() => { look.closePanel(); setTocOpen(true); }}>目录</button>
+          {look.trigger}
+        </div> : null}
+
+        <div className={practiceOpen ? `novel-practice-body ${mobileView === 'write' ? 'show-write' : mobileView === 'read' ? 'show-read' : ''}` : 'novel-reader-stage'}>
+          <div className={practiceOpen ? 'novel-practice-read' : 'h-full w-full'}>
+            <div
+              ref={scroller}
+              className="novel-epub-scroll"
+              onScroll={handleScroll}
+              onPointerDown={e => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                downPt.current = { ...downPt.current, x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId };
+              }}
+              onPointerUp={e => {
+                if (e.pointerId !== downPt.current.id) return;
+                downPt.current.id = -1;
+                if (Date.now() - downPt.current.t > 450) return;
+                if (Math.hypot(e.clientX - downPt.current.x, e.clientY - downPt.current.y) > 10) return;
+                handleStageTap(e.target);
+              }}
+              onTouchStart={e => {
+                if (e.touches.length === 1) touchPt.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+                else touchPt.current.t = 0;
+              }}
+              onTouchEnd={e => {
+                if (!touchPt.current.t || e.changedTouches.length !== 1) return;
+                const t0 = e.changedTouches[0];
+                if (Date.now() - touchPt.current.t > 450) return;
+                if (Math.hypot(t0.clientX - touchPt.current.x, t0.clientY - touchPt.current.y) > 10) return;
+                handleStageTap(e.target);
+              }}
+              onClick={e => {
+                if (e.detail !== 0) handleStageTap(e.target);
+              }}
+            >
+              <article
+                ref={article}
+                className="novel-epub-page"
+                style={{
+                  maxWidth: look.width.css,
+                  background: t.page,
+                  color: t.text,
+                  border: `1px solid ${t.border}`,
+                  fontFamily: look.font.family,
+                  fontSize: look.size,
+                  lineHeight: look.lineHeight,
+                  letterSpacing: `${look.letterSpacing}em`,
+                  ['--epub-link' as string]: t.link,
+                }}
+                dangerouslySetInnerHTML={{ __html: loadingChapter && !chapterHtml ? '<p>正在打开章节…</p>' : chapterHtml }}
+              />
+            </div>
+          </div>
+          {practiceOpen ? <div className="novel-practice-write">
+            <CalligraphyPad copyText={copyText} theme={t} onEditText={setCopyText} />
+          </div> : null}
         </div>
 
-        {!hud ? <div className="novel-quiet-status" style={{ color: t.muted }}>
+        {selectedText ? (
+          <button type="button" className="novel-selection-pill" onClick={() => openPracticeWith(selectedText)}>
+            ✍ 临摹选中（{[...selectedText.replace(/\s+/g, '')].length} 字）
+          </button>
+        ) : null}
+
+        {!practiceOpen && !hud ? <div className="novel-quiet-status" style={{ color: t.muted }} onClick={() => setHud(true)} title="点击呼出阅读控件">
           <span>{currentTitle}</span>
           <span>{chapter + 1}/{info.chapters.length}</span>
         </div> : null}
 
-        {hud ? <>
+        {!practiceOpen && hud ? <>
           <div className="novel-hud-top" style={{ background: hudSurface, color: t.text }}>
             <button className="novel-hud-btn" onClick={onClose}>← 书架</button>
             <div className="novel-hud-title">
@@ -521,6 +714,7 @@ function EpubReader({ book, saved, save, onClose, look, error: saveError }: {
               {info.author ? <p>{info.author}{!saved.can_save ? ' · 未登录不存进度' : ''}</p> : !saved.can_save ? <p>未登录不存进度</p> : null}
             </div>
             {saveError ? <span className="text-xs text-danger">{saveError}</span> : null}
+            <button className="novel-hud-btn" onClick={() => openPracticeWith(selectedText)}>✍ 分栏练字</button>
             <button className="novel-hud-btn" onClick={() => { look.closePanel(); setTocOpen(true); }}>目录</button>
             {look.trigger}
           </div>
@@ -569,8 +763,13 @@ function TxtReader({ book, saved, save, onClose, look, error: saveError }: {
   const [history, setHistory] = useState<{ line: number; offset: number }[]>([]);
   const [error, setError] = useState('');
   const [hud, setHud] = useState(false);
+  const [practiceOpen, setPracticeOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<'split' | 'read' | 'write'>('split');
+  const [copyText, setCopyText] = useState('');
+  const [selectedText, setSelectedText] = useState('');
   const body = useRef<HTMLDivElement>(null);
-  const downPt = useRef({ x: 0, y: 0 });
+  const downPt = useRef({ x: 0, y: 0, t: 0, id: -1, lastHandled: 0 });
+  const touchPt = useRef({ x: 0, y: 0, t: 0 });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -587,65 +786,142 @@ function TxtReader({ book, saved, save, onClose, look, error: saveError }: {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (look.open) look.closePanel();
+        else if (practiceOpen) setPracticeOpen(false);
         else if (hud) setHud(false);
         else onClose();
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hud, look, onClose]);
+  }, [hud, practiceOpen, look, onClose]);
+
+  useEffect(() => {
+    const onSel = () => {
+      const sel = window.getSelection()?.toString().trim() || '';
+      setSelectedText(sel.length >= 1 && sel.length <= 400 ? sel : '');
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => document.removeEventListener('selectionchange', onSel);
+  }, []);
 
   const prev = () => { setCursor(history.at(-1) ?? { line: Math.max(1, cursor.line - 300), offset: -1 }); setHistory(h => h.slice(0, -1)); };
   const next = () => { if (!chunk?.has_more) return; setHistory(h => [...h.slice(-255), { line: chunk.start_line, offset: chunk.start_offset }]); setCursor({ line: chunk.start_line + chunk.lines.length, offset: chunk.next_offset }); };
 
-  const onBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (Math.hypot(e.clientX - downPt.current.x, e.clientY - downPt.current.y) > 10) return;
-    if (window.getSelection()?.toString()) return;
-    if ((e.target as HTMLElement | null)?.closest('a, button, input, select')) return;
-    if (look.open || hud) { look.closePanel(); setHud(false); return; }
-    const scroller = body.current;
-    const w = window.innerWidth || 1;
-    if (scroller && e.clientX < w * 0.22) {
-      if (scroller.scrollTop <= 2 && cursor.line > 1) prev();
-      else scroller.scrollBy({ top: -scroller.clientHeight * 0.88, behavior: 'smooth' });
-    } else if (scroller && e.clientX > w * 0.78) {
-      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 && chunk?.has_more) next();
-      else scroller.scrollBy({ top: scroller.clientHeight * 0.88, behavior: 'smooth' });
-    } else {
-      setHud(true);
+  const openPracticeWith = (text?: string) => {
+    let picked = (text ?? '').trim();
+    if (!picked) {
+      const lines = chunk?.lines ?? [];
+      const scroller = body.current;
+      let startIdx = 0;
+      if (scroller && scroller.scrollHeight > scroller.clientHeight && lines.length > 0) {
+        const ratio = Math.min(0.95, Math.max(0, scroller.scrollTop / scroller.scrollHeight));
+        startIdx = Math.floor(ratio * lines.length);
+      }
+      const slice: string[] = [];
+      let total = 0;
+      for (let i = startIdx; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        slice.push(line);
+        total += line.length;
+        if (total >= 140) break;
+      }
+      picked = slice.join('\n') || book.title;
     }
+    setCopyText(picked.slice(0, 240));
+    setPracticeOpen(true);
+    setMobileView('split');
+    setHud(false);
+    look.closePanel();
+    setSelectedText('');
+  };
+
+  const handleTxtTap = (target: EventTarget | null) => {
+    if (practiceOpen) return;
+    const now = Date.now();
+    if (now - downPt.current.lastHandled < 280) return;
+    if (window.getSelection()?.toString()) return;
+    if (isInteractiveTarget(target)) return;
+    downPt.current.lastHandled = now;
+    if (look.open || hud) { look.closePanel(); setHud(false); return; }
+    setHud(true);
+  };
+
+  const onBodyPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== downPt.current.id) return;
+    downPt.current.id = -1;
+    if (Date.now() - downPt.current.t > 450) return;
+    if (Math.hypot(e.clientX - downPt.current.x, e.clientY - downPt.current.y) > 10) return;
+    handleTxtTap(e.target);
   };
 
   const t = look.theme;
   const hudSurface = t.dark ? 'rgba(20, 24, 30, 0.92)' : 'rgba(246, 240, 228, 0.94)';
 
   return <div className="novel-reader-viewport" style={{ background: t.stage, color: t.text }}>
-    <div className="novel-reader-stage">
-      <div ref={body} className="novel-txt-scroll"
-        onPointerDown={e => { downPt.current = { x: e.clientX, y: e.clientY }; }}
-        onClick={onBodyClick}>
-        {error ? <p className="p-6 text-danger">{error}</p> : null}
-        <div className="novel-txt-page" style={{
-          maxWidth: look.width.css,
-          background: t.page,
-          color: t.text,
-          border: `1px solid ${t.border}`,
-          fontFamily: look.font.family,
-          fontSize: look.size,
-          lineHeight: look.lineHeight,
-          letterSpacing: `${look.letterSpacing}em`,
-        }}>
-          {chunk?.lines.join('\n') ?? '正在读取…'}
+    {practiceOpen ? <div className="novel-practice-bar" style={{ background: hudSurface, color: t.text }}>
+      <button className="novel-hud-btn" onClick={() => setPracticeOpen(false)}>← 纯阅读</button>
+      <div className="flex shrink-0 items-center gap-1 md:hidden">
+        <button className={`novel-hud-btn ${mobileView === 'split' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('split')}>分栏</button>
+        <button className={`novel-hud-btn ${mobileView === 'read' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('read')}>看书</button>
+        <button className={`novel-hud-btn ${mobileView === 'write' ? 'border-primary text-primary' : ''}`} onClick={() => setMobileView('write')}>练字</button>
+      </div>
+      <span className="hidden min-w-0 flex-1 truncate text-sm font-medium md:inline" style={{ fontFamily: "'LXGW WenKai Screen', serif" }}>{book.title}</span>
+      <button className="novel-hud-btn" onClick={() => openPracticeWith(selectedText)}>{selectedText ? '✍ 临摹选中' : '✍ 摘本段'}</button>
+      <button className="novel-hud-btn" disabled={cursor.line <= 1} onClick={prev}>上一段</button>
+      <button className="novel-hud-btn" disabled={!chunk?.has_more} onClick={next}>下一段</button>
+      {look.trigger}
+    </div> : null}
+
+    <div className={practiceOpen ? `novel-practice-body ${mobileView === 'write' ? 'show-write' : mobileView === 'read' ? 'show-read' : ''}` : 'novel-reader-stage'}>
+      <div className={practiceOpen ? 'novel-practice-read' : 'h-full w-full'}>
+        <div ref={body} className="novel-txt-scroll"
+          onPointerDown={e => { if (e.pointerType !== 'mouse' || e.button === 0) downPt.current = { ...downPt.current, x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId }; }}
+          onPointerUp={onBodyPointerUp}
+          onTouchStart={e => {
+            if (e.touches.length === 1) touchPt.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+            else touchPt.current.t = 0;
+          }}
+          onTouchEnd={e => {
+            if (!touchPt.current.t || e.changedTouches.length !== 1) return;
+            const t0 = e.changedTouches[0];
+            if (Date.now() - touchPt.current.t > 450) return;
+            if (Math.hypot(t0.clientX - touchPt.current.x, t0.clientY - touchPt.current.y) > 10) return;
+            handleTxtTap(e.target);
+          }}
+          onClick={e => { if (e.detail !== 0) handleTxtTap(e.target); }}>
+          {error ? <p className="p-6 text-danger">{error}</p> : null}
+          <div className="novel-txt-page" style={{
+            maxWidth: look.width.css,
+            background: t.page,
+            color: t.text,
+            border: `1px solid ${t.border}`,
+            fontFamily: look.font.family,
+            fontSize: look.size,
+            lineHeight: look.lineHeight,
+            letterSpacing: `${look.letterSpacing}em`,
+          }}>
+            {chunk?.lines.join('\n') ?? '正在读取…'}
+          </div>
         </div>
       </div>
+      {practiceOpen ? <div className="novel-practice-write">
+        <CalligraphyPad copyText={copyText} theme={t} onEditText={setCopyText} />
+      </div> : null}
     </div>
 
-    {!hud ? <div className="novel-quiet-status" style={{ color: t.muted }}>
+    {selectedText ? (
+      <button type="button" className="novel-selection-pill" onClick={() => openPracticeWith(selectedText)}>
+        ✍ 临摹选中（{[...selectedText.replace(/\s+/g, '')].length} 字）
+      </button>
+    ) : null}
+
+    {!practiceOpen && !hud ? <div className="novel-quiet-status" style={{ color: t.muted }} onClick={() => setHud(true)} title="点击呼出阅读控件">
       <span>{book.title}</span>
       <span>{chunk ? `第 ${chunk.start_line} 行${chunk.total_lines ? ` / ${chunk.total_lines}` : ''}` : ''}</span>
     </div> : null}
 
-    {hud ? <>
+    {!practiceOpen && hud ? <>
       <div className="novel-hud-top" style={{ background: hudSurface, color: t.text }}>
         <button className="novel-hud-btn" onClick={onClose}>← 书架</button>
         <div className="novel-hud-title">
@@ -653,6 +929,7 @@ function TxtReader({ book, saved, save, onClose, look, error: saveError }: {
           {!saved.can_save ? <p>未登录不存进度</p> : null}
         </div>
         {saveError ? <span className="text-xs text-danger">{saveError}</span> : null}
+        <button className="novel-hud-btn" onClick={() => openPracticeWith(selectedText)}>✍ 分栏练字</button>
         {look.trigger}
       </div>
       <div className="novel-hud-bottom" style={{ background: hudSurface, color: t.text }}>
