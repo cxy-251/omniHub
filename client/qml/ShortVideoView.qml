@@ -52,7 +52,7 @@ Item {
     ApiClient { id: api; onErrorChanged: view.error = error }
     function getJSON(path, done) { api.getJSON(path, done) }
     function apiQuery(path, post, extra) {
-        var q = "library_id=" + encodeURIComponent(post.library_id) + "&id=" + encodeURIComponent(post.id)
+        var q = "library_id=" + encodeURIComponent(post.library_id) + "&id=" + encodeURIComponent(post.id) + (post.size ? "&v=" + post.size : "")
         return backendApi.apiUrl(path + "?" + q + (extra || ""))
     }
     function localFile(post, rel) { return api.localFile(post, rel) }
@@ -106,6 +106,7 @@ Item {
                 feed: feed
                 channel: view.channel
                 platform: view.platform
+                showHidden: true
                 onPicked: function (ch) { view.channel = ch }
             }
             Divider { Layout.leftMargin: 2; Layout.rightMargin: 2 }
@@ -252,12 +253,14 @@ Item {
         Timer { id: noticeTimer; interval: 2500; onTriggered: viewer.notice = "" }
         function say(text) { notice = text; noticeTimer.restart() }
         function trash() {
-            if (!trashArmed) { trashArmed = true; trashDisarm.restart(); say("再点一次移到回收站"); return }
+            var restoring = view.channel === "hidden"
+            if (!trashArmed) { trashArmed = true; trashDisarm.restart(); say(restoring ? "再点一次从回收站恢复" : "再点一次移到回收站"); return }
             trashArmed = false
             var target = post
             shown = null
             trashing = true
-            feed.trash(target, function () { viewer.trashing = false; paged.reset(); viewer.say("已移到系统回收站") })
+            var done = function () { viewer.trashing = false; paged.reset(); viewer.say(restoring ? "已从回收站恢复" : "已移到系统回收站") }
+            if (restoring) feed.restore(target, done); else feed.trash(target, done)
         }
         Connections {
             target: feed
@@ -398,7 +401,7 @@ Item {
                         glyph: "delete"; checked: viewer.trashArmed
                         enabled: !!viewer.post
                         onClicked: viewer.trash()
-                        ToolTip.text: "移到系统回收站（Delete 按两次）"
+                        ToolTip.text: view.channel === "hidden" ? "从回收站恢复（Delete 按两次）" : "移到系统回收站（Delete 按两次）"
                     }
                     IconButton { visible: !viewer.isVideo; glyph: "chevron_left"; enabled: viewer.page > 1; onClicked: viewer.page--; ToolTip.text: "上一张（↑）" }
                     Label { visible: !viewer.isVideo; color: "white"; font.pixelSize: 13; text: viewer.page + " / " + (viewer.post?.image_count ?? 0) }

@@ -6,11 +6,11 @@ import { useAudio } from './AudioEngine';
 import { mangaHandlesKeyboard } from './mangaState';
 import { chip, explain, notify, select, store, stored } from './ui';
 
-// 多联放映（短视频与相册共用，与桌面端一致）：2/3 屏并排，只放竖屏内容。
-//   shortvideo：视频（只取本浏览器能解码的编码），播完换下一条；可焦点出声、静音
-//   gallery：图片，按设定秒数自动轮播
+// 多联放映（短视频与相册共用，与桌面端一致）：2/3 屏并排。
+//   shortvideo：视频（只取本浏览器能解码的编码），播完换下一条；横屏只在播放时旋转显示，不改文件
+//   gallery：图片只放竖图，按设定秒数自动轮播
 // 每屏独立频道；顶栏操作焦点屏（点屏或 1/2/3 选屏）。点赞、回收站、伴听（全局音声，伴听时视频静音）、记住每屏位置。
-type Item = { id: string; library_id: string; collection?: string; liked?: boolean; creator_id?: string; title?: string; published?: string };
+type Item = { id: string; library_id: string; collection?: string; liked?: boolean; creator_id?: string; title?: string; published?: string; width?: number; height?: number; size?: number };
 type Slot = { channel: string; shuffle: boolean; muted: boolean; seed: number; index: number; itemId: string; pos: number };
 type Prefs = { screens: number; focusAudio: boolean; slideSeconds: number; slots: Slot[] };
 type Album = { id: string; title: string };
@@ -31,32 +31,47 @@ function Screen({ domain, slot, index, focused, playing, audible, slideSeconds, 
 }) {
   const isVideo = domain === 'shortvideo';
   const video = useRef<HTMLVideoElement>(null);
+  const screen = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
   const [item, setItem] = useState<Item>();
   const [total, setTotal] = useState(0);
   const [error, setError] = useState('');
   const [paused, setPaused] = useState(!playing);
+  const [landscape, setLandscape] = useState(false);
   const [loadedImage, setLoadedImage] = useState('');
   const [reload, setReload] = useState(0);   // 移到回收站后重取同一序号（序列少了一条，就是下一条）
   const shownAt = useRef(0);
   const live = useRef({ slot, item, total, paused });
   live.current = { slot, item, total, paused };
   useEffect(() => setPaused(!playing), [playing]);
+  useEffect(() => {
+    const el = screen.current;
+    if (!el) return;
+    const update = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   // 频道、顺序、序号或种子变化时重新取。
   useEffect(() => {
     const controller = new AbortController();
     const resume = slot.itemId && slot.pos > 1 ? { id: slot.itemId, pos: slot.pos } : undefined;
     setError(''); setItem(undefined);
-    const q = feedQuery({ channel: slot.channel, seed: slot.seed, index: slot.index, portrait: true,
+    const q = feedQuery({ channel: slot.channel, seed: slot.seed, index: slot.index, portrait: !isVideo,
       kind: isVideo ? 'video' : undefined, codecs: isVideo ? webCodecs() : undefined,
       order: slot.shuffle && slot.channel !== 'recommend' ? 'shuffle' : undefined });
     api<{ total: number; item: Item }>(`${feedPath(domain, 'sequence')}?${q}`, { signal: controller.signal }).then(r => {
-      setTotal(r.total); setItem(r.item); shownAt.current = Date.now();
+      setTotal(r.total); setItem(r.item); setLandscape(!!r.item.width && !!r.item.height && r.item.width > r.item.height); shownAt.current = Date.now();
       sendEvent(domain, r.item.id, 'view');
       const v = video.current;
       if (isVideo && v) {
-        v.src = `/api/media/shortvideo/stream?${new URLSearchParams({ library_id: r.item.library_id, id: r.item.id })}`;
-        v.onloadedmetadata = () => { if (resume && resume.id === r.item.id) v.currentTime = resume.pos; };
+        v.src = `/api/media/shortvideo/stream?${new URLSearchParams({ library_id: r.item.library_id, id: r.item.id, ...(r.item.size ? { v: String(r.item.size) } : {}) })}`;
+        v.onloadedmetadata = () => {
+          if (v.videoWidth > 0 && v.videoHeight > 0) setLandscape(v.videoWidth > v.videoHeight);
+          if (resume && resume.id === r.item.id) v.currentTime = resume.pos;
+        };
         if (!live.current.paused) v.play().catch(() => undefined);
       }
     }).catch((e: Error) => { if (!controller.signal.aborted) setError(e.message); });
@@ -105,9 +120,9 @@ function Screen({ domain, slot, index, focused, playing, audible, slideSeconds, 
   const caption = !item ? (error || '加载中…') : isVideo
     ? `${item.creator_id?.split('/').slice(1).join(' / ')} · ${item.published} · ${item.title}（${slot.index + 1}/${total}）` : `${slot.index + 1} / ${total}`;
   const original = item ? `/api/media/gallery/original?${new URLSearchParams({ library_id: item.library_id, id: item.id, ...(item.collection ? { collection: item.collection } : {}) })}` : '';
-  return <div className={`relative min-w-0 flex-1 overflow-hidden rounded border-2 bg-black ${focused ? 'border-primary' : 'border-transparent'}`} onClick={onFocus}>
+  return <div ref={screen} className={`relative min-w-0 flex-1 overflow-hidden rounded border-2 bg-black ${focused ? 'border-primary' : 'border-transparent'}`} onClick={onFocus}>
     {isVideo
-      ? <video ref={video} muted={!audible} playsInline preload="metadata" className="h-full w-full object-contain" onEnded={() => { sendEvent(domain, live.current.item?.id, 'complete'); step(1, true); }} />
+      ? <video ref={video} muted={!audible} playsInline preload="metadata" className={landscape ? 'absolute left-1/2 top-1/2 max-h-none max-w-none object-contain' : 'h-full w-full object-contain'} style={landscape && box.w > 0 ? { width: box.h, height: box.w, transform: 'translate(-50%, -50%) rotate(90deg)' } : undefined} onEnded={() => { sendEvent(domain, live.current.item?.id, 'complete'); step(1, true); }} />
       : item ? <img key={item.id} className="h-full w-full object-contain" src={original} alt="" onLoad={() => setLoadedImage(item.id)} /> : null}
     <p className={`absolute inset-x-0 bottom-0 truncate bg-black/60 px-2 py-0.5 text-xs ${error ? 'text-danger' : 'text-white'}`}>
       {isVideo && !audible ? '🔇 ' : ''}{item?.liked ? '♥ ' : ''}{caption}

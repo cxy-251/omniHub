@@ -259,7 +259,7 @@ func (r *Router) handleShortVideoThumbnail(w http.ResponseWriter, req *http.Requ
 	if !ok {
 		return
 	}
-	data, err := store.Thumbnail(post.ID)
+	data, err := store.Thumbnail(post)
 	if err != nil {
 		http.NotFound(w, req)
 		return

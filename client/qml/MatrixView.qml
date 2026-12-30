@@ -4,9 +4,9 @@ import QtQuick.Layouts
 import QtCore
 import omniHub.Media 1.0
 
-// 多联放映（短视频与相册共用）：2/3 屏并排，只放竖屏内容。domain 决定每屏放什么：
-//   shortvideo  视频（mpv），播完换下一条；可焦点出声、静音
-//   gallery     图片，按设定的秒数自动轮播
+// 多联放映（短视频与相册共用）：2/3 屏并排。domain 决定每屏放什么：
+//   shortvideo  视频（mpv），播完换下一条；横屏只在播放时旋转显示，不改文件
+//   gallery     图片只放竖图，按设定的秒数自动轮播
 // 每屏独立频道（推荐、我的点赞、平台/分组），顶栏只有一套控件，操作焦点屏；点屏或按 1/2/3 切换焦点。
 // 点赞、移到回收站、伴听（全局音声引擎，伴听时视频静音）、记住每屏位置、弹出独立窗口——两种内容同一套代码。
 // 快捷键都作用于焦点屏（1/2/3 选屏），完整列表见 shortcuts（界面上「⌨ 快捷键」或按 ? 显示）。
@@ -331,7 +331,7 @@ FocusScope {
 
                     function load() {
                         if (!matrix.ready) return
-                        var q = feed.path("sequence") + "?portrait=1&channel=" + encodeURIComponent(cfg.channel) + "&seed=" + cfg.seed + "&index=" + cfg.index
+                        var q = feed.path("sequence") + "?" + (matrix.isVideo ? "" : "portrait=1&") + "channel=" + encodeURIComponent(cfg.channel) + "&seed=" + cfg.seed + "&index=" + cfg.index
                         if (matrix.isVideo) q += "&kind=video"
                         if (cfg.shuffle && cfg.channel !== "recommend") q += "&order=shuffle"
                         error = ""
@@ -403,9 +403,16 @@ FocusScope {
                     }
                     Component {
                         id: videoScreen
-                        MpvItem {
-                            volume: slot.audible ? 100 : 0
-                            onPlaybackEnded: { feed.event(slot.post, "complete"); slot.step(1, true) }
+                        Item {
+                            readonly property bool landscape: !!(slot.post && slot.post.width > slot.post.height)
+                            MpvItem {
+                                anchors.centerIn: parent
+                                width: parent.landscape ? parent.height : parent.width
+                                height: parent.landscape ? parent.width : parent.height
+                                rotation: parent.landscape ? 90 : 0
+                                volume: slot.audible ? 100 : 0
+                                onPlaybackEnded: { feed.event(slot.post, "complete"); slot.step(1, true) }
+                            }
                         }
                     }
                     Component {

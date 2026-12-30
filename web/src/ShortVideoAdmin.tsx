@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, post } from './api';
 import { useVisiblePolling } from './useVisiblePolling';
 import DirectoryPicker from './DirectoryPicker';
@@ -6,14 +6,15 @@ import { button, primaryButton } from './ui';
 import PhoneThumbnails, { type PhoneReview } from './PhoneThumbnails';
 
 type Stats = { videos: number; videos_probed: number; albums: number; thumbnails: number; thumbnail_failures: number; albums_imported: number; albums_on_disk: number; albums_cleanable: number };
-type Worker = { thumbnails_enabled: boolean; job: string; done: number; total: number; last_job: string; last_error: string; last_note: string; detail?: string; logs?: {time: string; message: string}[]; phone_review?: PhoneReview };
-type Library = { library_id: string; name: string; stats: Stats; error?: string; copy_source?: boolean };
+type TranscodePlan = { library_id: string; library: string; platform: string; creator: string; files: number; checked: number; need: number; skip: number; unreadable: number; codec: number; size: number; fps: number; pix_fmt: number; audio: number; ready: boolean };
+type Worker = { thumbnails_enabled: boolean; job: string; done: number; total: number; last_job: string; last_error: string; last_note: string; detail?: string; logs?: {time: string; message: string}[]; phone_review?: PhoneReview; transcode_plan?: TranscodePlan };
+type Library = { library_id: string; name: string; stats: Stats; error?: string; copy_source?: boolean; fixed?: boolean };
 type Status = { worker: Worker; libraries: Library[] | null; copy_targets: { library_id: string; name: string }[] | null; phone_maintenance?: boolean };
 type Plan = { files: number; bytes: number; creators: string[] | number | null; conflicts: string[] | null; phone_free?: number; not_on_phone?: number; not_on_keep?: number };
 // review：先读出计划给人看，确认后才执行；start 为空表示没有要做的
 type Review = { text: string; warn: string; start: string; action: string; body: unknown };
 
-const jobNames: Record<string, string> = { queued: '等待任务', 'phone-thumbs-history': '读取手机回收记录', 'phone-thumbs-plan': '核对手机旧封面', 'phone-thumbs-clean': '回收手机旧封面', 'phone-thumbs-restore': '恢复手机旧封面', scan: '扫描', import: '图集入库', clean: '清理已入库原目录', thumbnails: '生成缩略图', merge: '合并其他设备的数据', copy: '补充到其他资源库', phone: '同步到手机', 'clean-phone': '清理已同步到手机的视频', 'clean-partials': '清理残片文件' };
+const jobNames: Record<string, string> = { queued: '等待任务', 'phone-thumbs-history': '读取手机回收记录', 'phone-thumbs-plan': '核对手机旧封面', 'phone-thumbs-clean': '回收手机旧封面', 'phone-thumbs-restore': '恢复手机旧封面', scan: '扫描', import: '图集入库', clean: '清理已入库原目录', thumbnails: '生成缩略图', merge: '合并其他设备的数据', copy: '补充到其他资源库', phone: '同步到手机', 'clean-phone': '清理已同步到手机的视频', 'clean-partials': '清理残片文件', 'transcode-plan': '检查要转换的视频', transcode: '转换短视频', 'trash-unreadable': '回收无法读取的视频', 'trash-overlong': '移进系统回收站' };
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 const creatorsText = (list: string[]) => list.length ? `\n${list.slice(0, 8).join('、')}${list.length > 8 ? ' 等' : ''}` : '';
 const conflictsText = (list: string[]) => list.length ? `${list.length} 个同名文件大小不同，不会覆盖：${list.slice(0, 5).join('、')}` : '';
@@ -25,11 +26,21 @@ export default function ShortVideoAdmin() {
   const [error, setError] = useState('');
   const [confirmClean, setConfirmClean] = useState(false);
   const [review, setReview] = useState<Review>();
+  const [unreadableReview, setUnreadableReview] = useState<Review>();
+  const [overlongReview, setOverlongReview] = useState<Review>();
   const [loading, setLoading] = useState('');
+  const [unreadableLoading, setUnreadableLoading] = useState(false);
+  const [overlongLoading, setOverlongLoading] = useState(false);
   const [merging, setMerging] = useState(false), [mergeTarget, setMergeTarget] = useState('');
+  const [actionPending, setActionPending] = useState('');
+  const [transcodeLib, setTranscodeLib] = useState(''), [transcodePlatform, setTranscodePlatform] = useState(''), [transcodeCreator, setTranscodeCreator] = useState('');
+  const [creators, setCreators] = useState<{ id: string; name: string; platform: string }[]>([]);
 
   const load = useCallback((signal?: AbortSignal) => api<Status>('/api/media/shortvideo/admin/status', { signal })
-    .then(next => { setStatus(next); setError(''); })
+    .then(next => {
+      setStatus(next);
+      setError('');
+    })
     .catch((e: Error) => { if (!signal?.aborted) setError(e.message); }), []);
 
   const libraries = status?.libraries ?? [];
@@ -83,6 +94,92 @@ export default function ShortVideoAdmin() {
   const cleanable = processed.reduce((n, l) => n + (l.error ? 0 : l.stats.albums_cleanable), 0);
   const importable = processed.reduce((n, l) => n + (l.error ? 0 : l.stats.albums_on_disk - l.stats.albums_cleanable), 0);
   const mergeTargets = libraries.filter(l => !l.error);
+  const transcodeTargets = libraries.filter(l => !l.error && !l.fixed);
+  const chosenLib = transcodeLib || transcodeTargets[0]?.library_id || '';
+  useEffect(() => {
+    if (!chosenLib) { setCreators([]); return; }
+    const q = new URLSearchParams({ library_id: chosenLib });
+    api<{ id: string; name: string; platform: string }[]>(`/api/media/shortvideo/creators?${q}`).then(setCreators).catch(() => setCreators([]));
+  }, [chosenLib]);
+  const shortPlatforms = ['抖音', '快手', 'TikTok', '小红书'];
+  const shortCreators = creators.filter(c => shortPlatforms.includes(c.platform));
+  const platforms = [...new Set(shortCreators.map(c => c.platform).filter(Boolean))];
+  const shownCreators = transcodePlatform ? shortCreators.filter(c => c.platform === transcodePlatform) : shortCreators;
+  const transcodePlan = w?.transcode_plan;
+  const planMatches = !!transcodePlan && transcodePlan.library_id === chosenLib && transcodePlan.platform === transcodePlatform && transcodePlan.creator === transcodeCreator;
+  const checking = w?.job === 'transcode-plan' || w?.job === 'transcode';
+  const reasonText = (p: TranscodePlan) => [
+    p.codec ? `编码不符 ${p.codec}` : '',
+    p.size ? `短边大于 720：${p.size}` : '',
+    p.fps ? `超过 30 帧：${p.fps}` : '',
+    p.pix_fmt ? `像素格式不符 ${p.pix_fmt}` : '',
+    p.audio ? `音频不是 AAC：${p.audio}` : '',
+  ].filter(Boolean).join('，');
+  const checkTranscode = async () => {
+    setError('');
+    setActionPending('正在启动检查…');
+    try {
+      await post('/api/media/shortvideo/admin/transcode-plan', { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setActionPending('');
+    }
+    void load();
+  };
+  const startTranscode = async () => {
+    setError('');
+    setActionPending('正在启动转换…');
+    try {
+      await post('/api/media/shortvideo/admin/transcode', { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setActionPending('');
+    }
+    void load();
+  };
+  const planUnreadable = async () => {
+    setUnreadableReview(undefined); setUnreadableLoading(true);
+    try {
+      const plan = await post<{ files: { id: string; size: number }[] | null }>('/api/media/shortvideo/admin/unreadable-plan', { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator });
+      const files = plan.files ?? [];
+      setUnreadableReview({
+        text: files.length ? `移进短视频回收站：${files.length} 个无法读取的视频。\n${files.map(file => file.id).join('\n')}` : '没有无法读取的视频。',
+        warn: files.length ? '文件还在，可以在短视频页的回收站里恢复。照片回收站不动。' : '',
+        start: files.length ? '移进回收站' : '',
+        action: 'trash-unreadable',
+        body: { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator },
+      });
+    } catch (e) { setUnreadableReview({ text: (e as Error).message, warn: '', start: '', action: '', body: {} }); }
+    finally { setUnreadableLoading(false); }
+  };
+  const planOverlong = async () => {
+    setOverlongReview(undefined);
+    setOverlongLoading(true);
+    try {
+      const res = await post<{ files: number; bytes: number; samples: { id: string; title: string; duration: number; size: number }[] | null }>(
+        '/api/media/shortvideo/admin/overlong-plan',
+        { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator }
+      );
+      const samples = res.samples ?? [];
+      const mb = `${(res.bytes / 1e6).toFixed(1)} MB`;
+      const gbText = res.bytes >= 1e9 ? `${(res.bytes / 1e9).toFixed(2)} GB` : mb;
+      setOverlongReview({
+        text: res.files > 0
+          ? `扫描到 ${res.files} 个超长视频（时长 > 60 秒，共 ${gbText}）：\n${samples.map(s => `• ${s.id}（${Math.floor(s.duration / 60)}分${Math.round(s.duration % 60)}秒 · ${(s.size / 1e6).toFixed(1)} MB）`).join('\n')}${res.files > samples.length ? `\n…等共 ${res.files} 个` : ''}`
+          : '没有发现时长超过 1 分钟的短视频。',
+        warn: res.files > 0 ? '确认后将全部移入系统回收站（可释放磁盘空间），downloaded.txt 保持完好，以后插件不会重复下载。' : '',
+        start: res.files > 0 ? '移进系统回收站' : '',
+        action: 'trash-overlong',
+        body: { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator },
+      });
+    } catch (e) {
+      setOverlongReview({ text: (e as Error).message, warn: '', start: '', action: '', body: {} });
+    } finally {
+      setOverlongLoading(false);
+    }
+  };
   return <section className="space-y-4">
     {error ? <p role="alert" className="text-danger">{error}</p> : null}
     <div className="space-y-3 rounded-lg border border-line bg-panel p-4">
@@ -106,6 +203,64 @@ export default function ShortVideoAdmin() {
         {mergeTargets.length > 1 ? <label className="flex items-center gap-2">合并到<select className="rounded border border-line bg-background px-2 py-1" value={mergeTarget} onChange={e => setMergeTarget(e.target.value)}>{mergeTargets.map(l => <option key={l.library_id} value={l.library_id}>{l.name}</option>)}</select></label> : null}
         <DirectoryPicker onPick={path => { setMerging(false); void act('merge', { library_id: mergeTarget, path }); }} onCancel={() => setMerging(false)} />
       </div> : null}
+      <div className="space-y-2 border-t border-line pt-3">
+        <h3 className="font-semibold">转换短视频</h3>
+        <p className="text-sm text-muted">只转换选中媒体库里的短视频，也就是抖音、快手、TikTok、小红书。MV 不是短视频，不转换。检查用数据库里的编码和分辨率：只转换短边大于 720 的 H.264 和 HEVC，编码保持原样。H.264 用 CRF 24，HEVC 用 CRF 28。转换后的视频码率不超过原片（按 92% 上限封顶），原片码率更低时不把码率抬上去。已经要转换的视频，如果超过 30 帧，转换时改到 30 帧。转换后必须比原片小，否则保留原片并记录跳过，下次不会重复转换。横竖屏不在转码时改。探测和替换后会把编码、帧率、码率写进数据库。SD 卡上的库保持不动。</p>
+        <div className="flex flex-wrap gap-2">
+          <select aria-label="要转换的媒体库" className="rounded border border-line bg-background px-2 py-1" value={chosenLib} onChange={e => { setTranscodeLib(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+            {transcodeTargets.map(l => <option key={l.library_id} value={l.library_id}>{l.name}</option>)}
+          </select>
+          <select aria-label="平台" className="rounded border border-line bg-background px-2 py-1" value={transcodePlatform} onChange={e => { setTranscodePlatform(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+            <option value="">全部平台</option>
+            {platforms.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <select aria-label="博主" className="rounded border border-line bg-background px-2 py-1" value={transcodeCreator} onChange={e => { setTranscodeCreator(e.target.value); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+            <option value="">全部博主</option>
+            {shownCreators.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <button className={button} disabled={busy || !!actionPending || !!loading || !chosenLib} onClick={() => void checkTranscode()}>{actionPending && actionPending.includes('检查') ? actionPending : '检查要转换的视频'}</button>
+          <button className={button} disabled={busy || !!actionPending || !!loading || unreadableLoading || !chosenLib} onClick={() => void planUnreadable()}>回收无法读取的视频</button>
+          <button className={button} disabled={busy || !!actionPending || !!loading || overlongLoading || !chosenLib} onClick={() => void planOverlong()}>{overlongLoading ? '正在核对…' : '扫描超长视频 (> 1分钟)'}</button>
+        </div>
+        {unreadableLoading ? <p role="status" className="text-sm">正在核对无法读取的视频…</p> : null}
+        {overlongLoading ? <p role="status" className="text-sm">正在核对时长超过 1 分钟的短视频…</p> : null}
+        {unreadableReview ? <div className="space-y-2 rounded-md border border-primary p-3 text-sm">
+          <p className="whitespace-pre-line break-all">{unreadableReview.text}</p>
+          {unreadableReview.warn ? <p className="whitespace-pre-line break-all text-[#d29922]">{unreadableReview.warn}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {unreadableReview.start ? <button className={primaryButton} disabled={busy} onClick={() => { void act(unreadableReview.action, unreadableReview.body); setUnreadableReview(undefined); }}>{unreadableReview.start}</button> : null}
+            <button className={button} onClick={() => setUnreadableReview(undefined)}>{unreadableReview.start ? '取消' : '知道了'}</button>
+          </div>
+        </div> : null}
+        {overlongReview ? <div className="space-y-2 rounded-md border border-primary p-3 text-sm">
+          <p className="whitespace-pre-line break-all">{overlongReview.text}</p>
+          {overlongReview.warn ? <p className="whitespace-pre-line break-all text-[#d29922]">{overlongReview.warn}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {overlongReview.start ? <button className={primaryButton} disabled={busy} onClick={() => { void act(overlongReview.action, overlongReview.body); setOverlongReview(undefined); }}>{overlongReview.start}</button> : null}
+            <button className={button} onClick={() => setOverlongReview(undefined)}>{overlongReview.start ? '取消' : '知道了'}</button>
+          </div>
+        </div> : null}
+        {libraries.some(l => l.fixed) ? <p className="text-sm text-muted">保持不动：{libraries.filter(l => l.fixed).map(l => l.name).join('、')}</p> : null}
+        {checking ? <div className="space-y-2">
+          <p className="whitespace-pre-line text-sm" role="status">{`正在${jobNames[w?.job ?? ''] ?? w?.job}：${w?.done ?? 0}/${w?.total ?? 0}${w?.detail ? `\n${w.detail}` : ''}`}</p>
+          <button className={button} onClick={() => void act('cancel')}>取消当前任务</button>
+        </div> : null}
+        {planMatches && transcodePlan ? <div className="space-y-2 rounded-md border border-primary p-3 text-sm">
+          <p className="whitespace-pre-line">{transcodePlan.ready
+            ? `${transcodePlan.library}：共 ${transcodePlan.files} 个视频，要转换 ${transcodePlan.need} 个，可跳过 ${transcodePlan.skip} 个${transcodePlan.unreadable ? `，无法读取 ${transcodePlan.unreadable} 个` : ''}。${reasonText(transcodePlan) ? `\n${reasonText(transcodePlan)}。一个视频可以同时算进多项。` : ''}\n检查用的是数据库里的编码和分辨率。只转换短边大于 720 的 H.264 和 HEVC，编码保持原样。超过 30 帧只在转换该视频时改到 30 帧。${transcodePlan.need ? '\n核对通过而且比原片小，才替换原片，并更新 index.db 里的大小、编码、分辨率、帧率和码率。没有变小就保留原片。已有封面留着，只改封面记录的文件大小和修改时间。' : '\n没有要转换的视频。'}`
+            : `${checking ? '正在检查' : '检查未完成'} ${transcodePlan.checked}/${transcodePlan.files}，目前要转换 ${transcodePlan.need} 个，可跳过 ${transcodePlan.skip} 个。`}</p>
+          {transcodePlan.ready && transcodePlan.need > 0 ? <p className="text-[#d29922]">SD 卡上的短视频库不会被改。albums.db 里的图集不动。横竖方向不改。</p> : null}
+          {transcodePlan.ready && transcodePlan.need > 0 ? <button className={primaryButton} disabled={busy || !!actionPending} onClick={() => void startTranscode()}>{actionPending && actionPending.includes('转换') ? actionPending : '开始转换'}</button> : null}
+        </div> : null}
+        {w?.logs?.length ? <div>
+          <p className="text-sm">过程日志（最近 {w.logs.length} 条）</p>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-background p-2 text-xs">{w.logs.map(l => `${l.time} ${l.message}`).join('\n')}</pre>
+        </div> : null}
+        {!checking ? <p className="whitespace-pre-line text-sm" role="status">
+          {!w ? '正在读取…' : w.job && w.job !== 'thumbnails' ? `正在${jobNames[w.job] ?? w.job}：${w.done}/${w.total}${w.detail ? `\n${w.detail}` : ''}` : w.detail ? w.detail : w.last_job ? `上次${jobNames[w.last_job] ?? w.last_job}：${w.last_note || '完成'}` : '空闲'}
+        </p> : null}
+        {w?.last_error ? <p className="whitespace-pre-wrap break-all text-sm text-danger">{w.last_error}</p> : null}
+      </div>
       {source ? <div className="space-y-2 border-t border-line pt-3">
         <h3 className="font-semibold">短视频移动</h3>
         <div className="flex flex-wrap gap-2">
@@ -120,7 +275,6 @@ export default function ShortVideoAdmin() {
       </div> : null}
       {loading ? <p role="status" className="text-sm">{loading}</p> : null}
       {status?.phone_maintenance ? <PhoneThumbnails busy={busy} review={w?.phone_review} act={act} /> : null}
-      {w?.logs?.length ? <details><summary className="cursor-pointer text-sm">过程日志（最近 {w.logs.length} 条）</summary><pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-background p-2 text-xs">{w.logs.map(l => `${l.time} ${l.message}`).join('\n')}</pre></details> : null}
       {review ? <div className="space-y-2 rounded-md border border-primary p-3 text-sm">
         <p className="whitespace-pre-line break-all">{review.text}</p>
         {review.warn ? <p className="whitespace-pre-line break-all text-[#d29922]">{review.warn}</p> : null}
@@ -129,10 +283,6 @@ export default function ShortVideoAdmin() {
           <button className={button} onClick={() => setReview(undefined)}>{review.start ? '取消' : '知道了'}</button>
         </div>
       </div> : null}
-      <p className="whitespace-pre-line text-sm" role="status">
-        {!w ? '正在读取…' : w.job && w.job !== 'thumbnails' ? `正在${jobNames[w.job] ?? w.job}：${w.done}/${w.total}${w.detail ? `\n${w.detail}` : ''}` : w.detail ? w.detail : w.last_job ? `上次${jobNames[w.last_job] ?? w.last_job}：${w.last_note || '完成'}` : '空闲'}
-      </p>
-      {w?.last_error ? <p className="whitespace-pre-wrap break-all text-sm text-danger">{w.last_error}</p> : null}
     </div>
     <div className="grid gap-3 md:grid-cols-2">{libraries.map(lib => <article key={lib.library_id} className="rounded-lg border border-line bg-panel p-4 text-sm">
       <h3 className="mb-2 font-semibold">{lib.name}</h3>

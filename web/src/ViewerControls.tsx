@@ -363,6 +363,24 @@ export const IconClose = () => (
   </Svg>
 );
 
+export const IconChevronDown = () => (
+  <Svg>
+    <path d="m6 9 6 6 6-6" />
+  </Svg>
+);
+
+export const IconChevronUp = () => (
+  <Svg>
+    <path d="m18 15-6-6-6 6" />
+  </Svg>
+);
+
+export const IconPin = ({ pinned }: { pinned?: boolean }) => (
+  <Svg fill={pinned ? 'currentColor' : 'none'}>
+    <path d="M12 17v5M9 2h6l-1 7h3l-5 8-5-8h3l-1-7Z" />
+  </Svg>
+);
+
 export const IconMotion = () => (
   <Svg>
     <path d="M5 12h14" />

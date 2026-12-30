@@ -41,6 +41,10 @@ func (s *Store) Scan(ctx context.Context, dir string) (ScanStats, error) {
 	if s.readOnly {
 		return stats, errors.New("read-only library cannot be indexed")
 	}
+	// 先恢复上次转换中断留下的原片，再扫描；否则原片暂时不在时会被当成作品消失。
+	if err := RecoverLibrary(dir); err != nil {
+		return stats, err
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return stats, err

@@ -4,7 +4,7 @@ import VirtualGrid from './VirtualGrid';
 import ChannelBar from './ChannelBar';
 import { mangaHandlesKeyboard } from './mangaState';
 import { canPlayCodec, webCodecs } from './codecs';
-import { feedPath, feedQuery, newSeed, sendEvent, trash, useGroups, useLiked } from './feed';
+import { feedPath, feedQuery, newSeed, restore, sendEvent, trash, useGroups, useLiked } from './feed';
 import {
   chip,
   divider,
@@ -28,6 +28,7 @@ import {
   IconPause,
   IconPlay,
   IconPrev,
+  IconRestore,
   IconTrash,
   ViewerIconButton,
   VolumeSliderPill,
@@ -35,8 +36,8 @@ import {
 
 const Matrix = lazy(() => import('./Matrix'));
 
-type Post = { id: string; creator_id: string; kind: 'video' | 'album'; title: string; published: string; image_count?: number; music?: string; library_id: string; has_thumbnail: boolean; codec?: string; width?: number; height?: number; liked?: boolean };
-const query = (post: Post, extra: Record<string, string> = {}) => new URLSearchParams({ library_id: post.library_id, id: post.id, ...extra }).toString();
+type Post = { id: string; creator_id: string; kind: 'video' | 'album'; title: string; published: string; size?: number; image_count?: number; music?: string; library_id: string; has_thumbnail: boolean; codec?: string; width?: number; height?: number; liked?: boolean };
+const query = (post: Post, extra: Record<string, string> = {}) => new URLSearchParams({ library_id: post.library_id, id: post.id, ...(post.size ? { v: String(post.size) } : {}), ...extra }).toString();
 
 // 短视频：先选平台（全部 | 抖音 | 快手 | … | YouTube），再选频道（推荐 | 我的点赞 | 📌 固定的博主 | 其余博主）+ 作品网格 + 查看器；也可切到多联放映。
 // 推荐、点赞、回收站、行为上报与桌面端共用 /api/feed/shortvideo。网页端不展示 HEVC 视频（codecs 过滤，图集不受影响）。
@@ -89,9 +90,9 @@ export default function ShortVideoPage({ active, isAdmin = false, loggedIn = fal
       <span className={`${divider} hidden sm:block`} />
       {channel === 'recommend' ? <button className={chip(false)} onClick={() => setSeed(newSeed())}>换一批</button> : null}
       {group && loggedIn ? <button className={chip(pins.includes(group))} onClick={() => setPinned(group, !pins.includes(group))} title={pins.includes(group) ? '取消固定这个博主' : '把这个博主固定在频道条前面'}>{pins.includes(group) ? '取消固定' : '📌 固定'}</button> : null}
-      <span className={`text-xs ${paged.error ? 'text-danger' : 'text-muted'}`}>{paged.error || `${paged.total} 个`}</span>
+      <span className={`text-xs ${paged.error ? 'text-danger' : 'text-muted'}`}>{paged.error || `${paged.total} 个${channel === 'hidden' ? '（回收站）' : ''}`}</span>
     </div>
-    <ChannelBar groups={shownGroups} pins={pins} channel={channel} onPick={setChannel} groupLabel="博主" loggedIn={loggedIn} onPin={loggedIn ? setPinned : undefined} />
+    <ChannelBar groups={shownGroups} pins={pins} channel={channel} onPick={setChannel} groupLabel="博主" showHidden={isAdmin} loggedIn={loggedIn} onPin={loggedIn ? setPinned : undefined} />
     <VirtualGrid total={paged.total} minColumnWidth={isLandscapeGrid ? 240 : 170} aspect={isLandscapeGrid ? 9 / 16 : 16 / 9} extraHeight={44} render={index => {
       const post = paged.item(index);
       if (!post) return <div className="h-full rounded-lg border border-line bg-panel" />;
@@ -114,8 +115,8 @@ export default function ShortVideoPage({ active, isAdmin = false, loggedIn = fal
     {open !== undefined ? <Viewer post={paged.item(open)}
       prevPost={open > 0 ? paged.item(open - 1) : undefined}
       nextPost={open < paged.total - 1 ? paged.item(open + 1) : undefined}
-      liked={liked.isLiked(paged.item(open))} isAdmin={isAdmin} loggedIn={loggedIn} onLike={() => { const p = paged.item(open); if (p) liked.toggle(p); }}
-      onTrash={() => { const p = paged.item(open); return p ? trash('shortvideo', p.id).then(() => setReload(n => n + 1)) : Promise.resolve(); }}
+      liked={liked.isLiked(paged.item(open))} restoring={channel === 'hidden'} isAdmin={isAdmin} loggedIn={loggedIn} onLike={() => { const p = paged.item(open); if (p) liked.toggle(p); }}
+      onTrash={() => { const p = paged.item(open); if (!p) return Promise.resolve(); return (channel === 'hidden' ? restore('shortvideo', p.id) : trash('shortvideo', p.id)).then(() => setReload(n => n + 1)); }}
       onClose={() => { exitBrowserFullscreen(); setOpen(undefined); }}
       onPrev={open > 0 ? () => setOpen(open - 1) : undefined}
       onNext={open < paged.total - 1 ? () => setOpen(open + 1) : undefined} /> : null}
@@ -124,8 +125,8 @@ export default function ShortVideoPage({ active, isAdmin = false, loggedIn = fal
 
 // Viewer：全屏播放视频或翻看图集。←/→ 切作品，↑/↓ 翻图，Z 点赞，Delete 按两次移到回收站，Esc 或鼠标右键关闭。
 // 行为上报：展示即 view；离开时 2 秒内划走算 skip，看完（或 80%）算 complete，停留 8 秒以上算 dwell。
-function Viewer({ post, prevPost, nextPost, liked, isAdmin, loggedIn, onLike, onTrash, onClose, onPrev, onNext }: {
-  post?: Post; prevPost?: Post; nextPost?: Post; liked: boolean; isAdmin: boolean; loggedIn: boolean; onLike(): void; onTrash(): Promise<void>; onClose(): void; onPrev?: () => void; onNext?: () => void;
+function Viewer({ post, prevPost, nextPost, liked, restoring, isAdmin, loggedIn, onLike, onTrash, onClose, onPrev, onNext }: {
+  post?: Post; prevPost?: Post; nextPost?: Post; liked: boolean; restoring: boolean; isAdmin: boolean; loggedIn: boolean; onLike(): void; onTrash(): Promise<void>; onClose(): void; onPrev?: () => void; onNext?: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState('');
@@ -211,10 +212,10 @@ function Viewer({ post, prevPost, nextPost, liked, isAdmin, loggedIn, onLike, on
   useEffect(() => { if (!armed) return; const t = window.setTimeout(() => setArmed(false), 3000); return () => window.clearTimeout(t); }, [armed]);
   const doTrash = () => {
     if (!post || !isAdmin) return;
-    if (!armed) { setArmed(true); setNotice('再点一次移到回收站'); return; }
+    if (!armed) { setArmed(true); setNotice(restoring ? '再点一次从回收站恢复' : '再点一次移到回收站'); return; }
     setArmed(false); shown.current = undefined;
     video.current?.removeAttribute('src');
-    onTrash().then(() => setNotice('已移到系统回收站')).catch((e: Error) => setNotice(e.message));
+    onTrash().then(() => setNotice(restoring ? '已从回收站恢复' : '已移到系统回收站')).catch((e: Error) => setNotice(e.message));
   };
   const keys = useRef({ onClose, onPrev, onNext, pages, isAdmin, loggedIn, onLike, doTrash, toggleFullscreen, togglePlayPause, toggleMute });
   keys.current = { onClose, onPrev, onNext, pages, isAdmin, loggedIn, onLike, doTrash, toggleFullscreen, togglePlayPause, toggleMute };
@@ -345,7 +346,7 @@ function Viewer({ post, prevPost, nextPost, liked, isAdmin, loggedIn, onLike, on
     {controlsVisible ? <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 pb-6" onClick={e => e.stopPropagation()}>
       <p className="min-w-0 flex-1 truncate text-sm font-medium drop-shadow">{post ? `${post.creator_id.split('/').slice(1).join(' / ')} · ${post.published} · ${post.title}` : '加载中…'}</p>
       {loggedIn ? <ViewerIconButton label={liked ? '取消点赞 (Z)' : '点赞 (Z)'} active={liked} onClick={onLike}><IconHeart filled={liked} /></ViewerIconButton> : null}
-      {isAdmin ? <ViewerIconButton label={armed ? '确认移到系统回收站' : '移到系统回收站 (Delete×2)'} danger={armed} onClick={doTrash}><IconTrash /></ViewerIconButton> : null}
+      {isAdmin ? <ViewerIconButton label={restoring ? (armed ? '确认从回收站恢复' : '从回收站恢复') : (armed ? '确认移到系统回收站' : '移到系统回收站 (Delete×2)')} danger={!restoring && armed} active={restoring && armed} onClick={doTrash}>{restoring ? <IconRestore /> : <IconTrash />}</ViewerIconButton> : null}
       {post?.kind === 'video' ? (
         <ViewerIconButton label={paused ? '继续播放 (空格 / 双击中间)' : '暂停播放 (空格 / 双击中间)'} onClick={togglePlayPause}>{paused ? <IconPlay /> : <IconPause />}</ViewerIconButton>
       ) : null}

@@ -39,6 +39,8 @@ type Post struct {
 	Width      int     `json:"width,omitempty"`
 	Height     int     `json:"height,omitempty"`
 	Duration   float64 `json:"duration,omitempty"`
+	FPS        float64 `json:"fps,omitempty"`
+	Bitrate    int64   `json:"bitrate,omitempty"`
 	// HasThumbnail 表示 thumbnails.db 里有可用封面；客户端据此决定是否请求缩略图。
 	HasThumbnail bool `json:"has_thumbnail"`
 }
@@ -54,11 +56,14 @@ type Filter struct {
 	Codecs []string
 }
 
-const postColumns = "id, creator_id, kind, title, published, size, mtime, image_count, music, on_disk, imported, codec, width, height, duration"
+const postColumns = "id, creator_id, kind, title, published, size, mtime, image_count, music, on_disk, imported, codec, width, height, duration, fps, bitrate"
 
 func scanPost(row interface{ Scan(...any) error }) (Post, error) {
 	var p Post
-	err := row.Scan(&p.ID, &p.CreatorID, &p.Kind, &p.Title, &p.Published, &p.Size, &p.MTime, &p.ImageCount, &p.Music, &p.OnDisk, &p.Imported, &p.Codec, &p.Width, &p.Height, &p.Duration)
+	err := row.Scan(&p.ID, &p.CreatorID, &p.Kind, &p.Title, &p.Published, &p.Size, &p.MTime, &p.ImageCount, &p.Music, &p.OnDisk, &p.Imported, &p.Codec, &p.Width, &p.Height, &p.Duration, &p.FPS, &p.Bitrate)
+	if p.Bitrate < 0 {
+		p.Bitrate = 0
+	}
 	return p, err
 }
 
@@ -71,21 +76,24 @@ func (s *Store) markThumbnails(posts []Post) error {
 	for i, p := range posts {
 		args[i] = p.ID
 	}
-	rows, err := s.thumbs.Query("SELECT post_id FROM thumbnails WHERE failed=0 AND post_id IN (?"+strings.Repeat(",?", len(posts)-1)+")", args...)
+	rows, err := s.thumbs.Query("SELECT post_id, source_size, source_mtime FROM thumbnails WHERE failed=0 AND post_id IN (?"+strings.Repeat(",?", len(posts)-1)+")", args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	have := make(map[string]bool, len(posts))
+	type signature struct{ size, mtime int64 }
+	have := make(map[string]signature, len(posts))
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var sig signature
+		if err := rows.Scan(&id, &sig.size, &sig.mtime); err != nil {
 			return err
 		}
-		have[id] = true
+		have[id] = sig
 	}
 	for i := range posts {
-		posts[i].HasThumbnail = have[posts[i].ID]
+		sig, ok := have[posts[i].ID]
+		posts[i].HasThumbnail = ok && sig.size == posts[i].Size && sig.mtime == posts[i].MTime
 	}
 	return rows.Err()
 }
@@ -222,7 +230,11 @@ func (s *Store) writePosts(posts []scannedPost, known map[string]Post) error {
 		codec=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.codec ELSE '' END,
 		width=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.width ELSE 0 END,
 		height=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.height ELSE 0 END,
-		duration=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.duration ELSE 0 END`)
+		duration=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.duration ELSE 0 END,
+		fps=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.fps ELSE 0 END,
+		pix_fmt=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.pix_fmt ELSE '' END,
+		audio=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.audio ELSE '' END,
+		bitrate=CASE WHEN posts.size=excluded.size AND posts.mtime=excluded.mtime THEN posts.bitrate ELSE -1 END`)
 	if err != nil {
 		return err
 	}
@@ -235,6 +247,11 @@ func (s *Store) writePosts(posts []scannedPost, known map[string]Post) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// RemovePosts 删除作品记录及其缩略图；源文件不受影响。
+func (s *Store) RemovePosts(ids []string) error {
+	return s.removePosts(ids)
 }
 
 // removePosts 删除作品记录及其缩略图；源文件不受影响。
@@ -264,7 +281,51 @@ func (s *Store) removePosts(ids []string) error {
 	return nil
 }
 
-// replaceCreators 用本次扫描得到的博主集合替换 creators 表。
+// OverlongVideo 是时长超长的短视频简要信息。
+type OverlongVideo struct {
+	ID       string  `json:"id"`
+	Title    string  `json:"title"`
+	Duration float64 `json:"duration"`
+	Size     int64   `json:"size"`
+}
+
+// OverlongVideos 查找时长超过 minDuration 秒的短视频（长时长和大体积者排在前）。
+func (s *Store) OverlongVideos(platform, creator string, platforms []string, minDuration float64) ([]OverlongVideo, error) {
+	query := "SELECT id, title, duration, size FROM posts WHERE kind='video' AND on_disk=1 AND duration > ?"
+	args := []any{minDuration}
+	if creator != "" {
+		query += " AND creator_id=?"
+		args = append(args, creator)
+	} else if platform != "" {
+		query += " AND creator_id>=? AND creator_id<?"
+		args = append(args, platform+"/", platform+"0")
+	} else if len(platforms) > 0 {
+		query += " AND ("
+		for i, name := range platforms {
+			if i > 0 {
+				query += " OR "
+			}
+			query += "(creator_id>=? AND creator_id<?)"
+			args = append(args, name+"/", name+"0")
+		}
+		query += ")"
+	}
+	query += " ORDER BY duration DESC, size DESC"
+	rows, err := s.index.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OverlongVideo
+	for rows.Next() {
+		var item OverlongVideo
+		if err := rows.Scan(&item.ID, &item.Title, &item.Duration, &item.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
 func (s *Store) replaceCreators(creators map[string]Creator) error {
 	tx, err := s.index.Begin()
 	if err != nil {

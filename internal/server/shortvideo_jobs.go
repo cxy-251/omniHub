@@ -23,19 +23,20 @@ import (
 // 短视频后台工作：同一时间只执行一件事（扫描 / 图集入库 / 清理原目录 / 生成缩略图），
 // 外部进程均以 nice + ionice 低优先级运行。显式任务优先于缩略图生成。
 type svWorker struct {
-	mu          sync.Mutex
-	thumbs      bool
-	persist     func(bool) error
-	job         string
-	done        int
-	total       int
-	lastJob     string
-	lastError   string
-	lastNote    string
-	detail      string // 进行中的任务现在在等什么（比如等手机重新连上）
-	logs        []svLog
-	phoneReview *phoneThumbReview
-	cancelJob   context.CancelFunc
+	mu            sync.Mutex
+	thumbs        bool
+	persist       func(bool) error
+	job           string
+	done          int
+	total         int
+	lastJob       string
+	lastError     string
+	lastNote      string
+	detail        string // 进行中的任务现在在等什么（比如等手机重新连上）
+	logs          []svLog
+	phoneReview   *phoneThumbReview
+	transcodePlan *transcodePlanStatus
+	cancelJob     context.CancelFunc
 
 	requests chan string
 	wake     chan struct{}
@@ -46,16 +47,17 @@ type svWorker struct {
 
 // svStatus 是管理页显示的工作状态。
 type svStatus struct {
-	Thumbnails  bool               `json:"thumbnails_enabled"`
-	Job         string             `json:"job"`
-	Done        int                `json:"done"`
-	Total       int                `json:"total"`
-	LastJob     string             `json:"last_job"`
-	LastError   string             `json:"last_error"`
-	LastNote    string             `json:"last_note"`
-	Detail      string             `json:"detail,omitempty"`
-	Logs        []svLog            `json:"logs"`
-	PhoneReview *phoneThumbSummary `json:"phone_review,omitempty"`
+	Thumbnails    bool                 `json:"thumbnails_enabled"`
+	Job           string               `json:"job"`
+	Done          int                  `json:"done"`
+	Total         int                  `json:"total"`
+	LastJob       string               `json:"last_job"`
+	LastError     string               `json:"last_error"`
+	LastNote      string               `json:"last_note"`
+	Detail        string               `json:"detail,omitempty"`
+	Logs          []svLog              `json:"logs"`
+	PhoneReview   *phoneThumbSummary   `json:"phone_review,omitempty"`
+	TranscodePlan *transcodePlanStatus `json:"transcode_plan,omitempty"`
 }
 
 type svLog struct {
@@ -109,6 +111,10 @@ func (w *svWorker) status() svStatus {
 		v := w.phoneReview.Summary
 		v.CanClean = v.CanClean && time.Now().Before(w.phoneReview.Expires)
 		s.PhoneReview = &v
+	}
+	if w.transcodePlan != nil {
+		plan := *w.transcodePlan
+		s.TranscodePlan = &plan
 	}
 	return s
 }
@@ -250,6 +256,30 @@ func (r *Router) runShortVideoJob(job string) {
 	}
 	if to, ok := strings.CutPrefix(job, "copy\x00"); ok {
 		r.copyShortVideo(to)
+		return
+	}
+	if rest, ok := strings.CutPrefix(job, "transcode-plan\x00"); ok {
+		libraryID, rest, _ := strings.Cut(rest, "\x00")
+		platform, creator, _ := strings.Cut(rest, "\x00")
+		r.planShortVideoTranscodeJob(libraryID, platform, creator)
+		return
+	}
+	if rest, ok := strings.CutPrefix(job, "transcode\x00"); ok {
+		libraryID, rest, _ := strings.Cut(rest, "\x00")
+		platform, creator, _ := strings.Cut(rest, "\x00")
+		r.transcodeShortVideo(libraryID, platform, creator)
+		return
+	}
+	if rest, ok := strings.CutPrefix(job, "trash-unreadable\x00"); ok {
+		libraryID, rest, _ := strings.Cut(rest, "\x00")
+		platform, creator, _ := strings.Cut(rest, "\x00")
+		r.trashUnreadableShortVideos(libraryID, platform, creator)
+		return
+	}
+	if rest, ok := strings.CutPrefix(job, "trash-overlong\x00"); ok {
+		libraryID, rest, _ := strings.Cut(rest, "\x00")
+		platform, creator, _ := strings.Cut(rest, "\x00")
+		r.trashOverlongShortVideos(libraryID, platform, creator)
 		return
 	}
 	stores, dirs, _ := r.writableStores(job != "scan")
@@ -707,6 +737,7 @@ func (r *Router) handleShortVideoAdmin(w http.ResponseWriter, req *http.Request)
 			Source bool             `json:"copy_source"` // 补充的来源（下载落地的主库）：不生成缩略图、不入库图集
 			Stats  shortvideo.Stats `json:"stats"`
 			Error  string           `json:"error,omitempty"`
+			Fixed  bool             `json:"fixed,omitempty"` // SD 卡等保持不动的库，不能转换
 		}
 		type libRef struct {
 			ID   string `json:"library_id"`
@@ -722,7 +753,7 @@ func (r *Router) handleShortVideoAdmin(w http.ResponseWriter, req *http.Request)
 			if !lib.IsOnline {
 				continue
 			}
-			entry := libStats{ID: lib.ID, Name: lib.Name, Source: source != nil && lib.ID == source.ID}
+			entry := libStats{ID: lib.ID, Name: lib.Name, Source: source != nil && lib.ID == source.ID, Fixed: lib.ReadOnly || shortvideo.FixedShortVideoLibrary(lib.RootPath)}
 			if store, _, err := r.svStore(lib); err != nil {
 				entry.Error = "未建立索引"
 				if lib.ReadOnly {
@@ -832,6 +863,124 @@ func (r *Router) handleShortVideoAdmin(w http.ResponseWriter, req *http.Request)
 			http.Error(w, "too many queued jobs", http.StatusTooManyRequests)
 			return
 		}
+	case "transcode-plan":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		if _, _, _, err := r.transcodeTarget(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		jobs.mu.Lock()
+		runningPlan := jobs.job == "transcode-plan"
+		jobs.mu.Unlock()
+		if runningPlan {
+			writeJSON(w, http.StatusOK, map[string]any{"started": true, "already_running": true})
+			return
+		}
+		select {
+		case jobs.requests <- "transcode-plan\x00" + body.LibraryID + "\x00" + body.Platform + "\x00" + body.Creator:
+		default:
+			http.Error(w, "too many queued jobs", http.StatusTooManyRequests)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"started": true})
+		return
+	case "unreadable-plan":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		files, err := r.listUnreadableShortVideos(body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": files})
+		return
+	case "overlong-plan":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		result, err := r.listOverlongShortVideos(body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	case "trash-overlong":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		if _, _, _, err := r.transcodeTarget(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case jobs.requests <- "trash-overlong\x00" + body.LibraryID + "\x00" + body.Platform + "\x00" + body.Creator:
+		default:
+			http.Error(w, "too many queued jobs", http.StatusTooManyRequests)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"started": true})
+		return
+	case "trash-unreadable":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		if _, _, _, err := r.transcodeTarget(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case jobs.requests <- "trash-unreadable\x00" + body.LibraryID + "\x00" + body.Platform + "\x00" + body.Creator:
+		default:
+			http.Error(w, "too many queued jobs", http.StatusTooManyRequests)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"started": true})
+		return
+	case "transcode":
+		var body transcodeRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		if _, _, _, err := r.transcodeTarget(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		jobs.mu.Lock()
+		runningTranscode := jobs.job == "transcode"
+		if !runningTranscode {
+			jobs.job = "transcode"
+			jobs.detail = "正在准备转换短视频…"
+			jobs.done = 0
+			jobs.total = 0
+		}
+		jobs.mu.Unlock()
+		if runningTranscode {
+			writeJSON(w, http.StatusOK, map[string]any{"started": true, "already_running": true})
+			return
+		}
+		select {
+		case jobs.requests <- "transcode\x00" + body.LibraryID + "\x00" + body.Platform + "\x00" + body.Creator:
+		default:
+			http.Error(w, "too many queued jobs", http.StatusTooManyRequests)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"started": true})
+		return
 	case "partials-plan":
 		_, dirs, _ := r.writableStores(false)
 		plan, err := shortvideo.PlanPartials(dirs)

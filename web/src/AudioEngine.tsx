@@ -20,6 +20,12 @@ import {
   IconSleep,
   IconSpeed,
   IconStop,
+  IconClose,
+  IconVolume,
+  IconMute,
+  IconChevronDown,
+  IconChevronUp,
+  IconPin,
   ViewerIconButton,
   VolumeSliderPill,
 } from './ViewerControls';
@@ -717,12 +723,47 @@ export function AudioBar({ onOpen }: { onOpen(): void }) {
 function CompactAudioBar({ onOpen }: { onOpen(): void }) {
   const e = useAudio();
   const bar = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(() => stored('omnihub.audio.pinned', false));
+  const [expanded, setExpanded] = useState(() => pinned);
+  const idleTimer = useRef<number>(0);
+
+  useEffect(() => {
+    store('omnihub.audio.pinned', pinned);
+    if (pinned) setExpanded(true);
+  }, [pinned]);
+
+  const resetIdleTimer = useCallback(() => {
+    window.clearTimeout(idleTimer.current);
+    if (!pinned) {
+      idleTimer.current = window.setTimeout(() => {
+        setExpanded(false);
+      }, 4200);
+    }
+  }, [pinned]);
+
+  useEffect(() => {
+    if (expanded && !pinned) {
+      resetIdleTimer();
+    }
+    return () => window.clearTimeout(idleTimer.current);
+  }, [expanded, pinned, resetIdleTimer]);
+
   useLayoutEffect(() => {
-    const element = bar.current; if (!element) return;
-    const update = () => document.documentElement.style.setProperty('--audio-bar-height', `${element.getBoundingClientRect().height}px`);
-    update(); const observer = new ResizeObserver(update); observer.observe(element);
-    return () => { observer.disconnect(); document.documentElement.style.removeProperty('--audio-bar-height'); };
-  }, [!!e?.track]);
+    const element = bar.current;
+    if (!element || !expanded || !pinned) {
+      document.documentElement.style.removeProperty('--audio-bar-height');
+      return;
+    }
+    const update = () => document.documentElement.style.setProperty('--audio-bar-height', `${element.getBoundingClientRect().height + 16}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--audio-bar-height');
+    };
+  }, [expanded, pinned, !!e?.track]);
+
   if (!e?.track) return null;
   const tags = e.tags;
   const tagLine = [tags.artist, tags.genre?.split(';').slice(0, 3).map(t => t.trim()).join(' · '), tags.lastfm_replay ? `重播 ${tags.lastfm_replay.toFixed(1)}` : '']
@@ -733,29 +774,282 @@ function CompactAudioBar({ onOpen }: { onOpen(): void }) {
     tags.release_date ? `发布 ${tags.release_date}${tags.download_date ? `  ·  下载 ${tags.download_date}` : ''}` : '',
     `${e.albumTitle}（${e.position + 1}/${e.total}）`].filter(Boolean).join('\n');
   const ModeIcon = e.mode === 'single' ? IconRepeatOne : e.mode === 'random' ? IconShuffle : IconRepeatList;
-  return <div ref={bar} className="audio-bar" aria-label="全局播放器">
-    <button className="audio-bar-title" onClick={onOpen} title={tip} aria-label="打开正在收听">
-      <span>{e.track.title}</span><small className={e.error ? 'text-danger' : ''}>{e.error || tagLine || `${e.albumTitle}（${e.position + 1}/${e.total}）`}</small>
-    </button>
-    <div className="audio-bar-transport gap-1.5">
-      <ViewerIconButton tooltip="up" label="上一首" onClick={e.previous}><IconSkipBack /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" primary label={e.playing ? '暂停' : '播放'} onClick={e.toggle}>{e.playing ? <IconPause /> : <IconPlay />}</ViewerIconButton>
-      <ViewerIconButton tooltip="up" label="下一首" onClick={e.next}><IconSkipForward /></ViewerIconButton>
+
+  // 默认显示极简悬浮胶囊：不占屏幕空间，横竖屏都不遮挡视频/照片/小说
+  // 只有主动点击展开按钮「▲」时才打开完整控制卡片，悬停不会误触展开
+  if (!expanded) {
+    const progressPct = e.duration > 0 ? Math.min(100, (e.current / e.duration) * 100) : 0;
+    return (
+      <div
+        className="audio-mini-capsule"
+        aria-label="伴听悬浮胶囊"
+      >
+        {/* 底边极细微光进度条 */}
+        <div className="pointer-events-none absolute bottom-0 left-4 right-4 h-[2px] rounded-full bg-white/10 overflow-hidden">
+          <div className="h-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} />
+        </div>
+
+        <button
+          type="button"
+          className="flex items-center gap-1.5 text-left max-w-[130px] sm:max-w-[220px] truncate"
+          onClick={onOpen}
+          title={`${e.track.title}\n点击打开正在收听`}
+        >
+          <span className={`text-xs select-none ${e.playing ? 'text-primary animate-pulse' : 'text-muted'}`}>🎵</span>
+          <span className="truncate text-xs font-medium text-[#e6edf3]">{e.track.title}</span>
+        </button>
+
+        <span className="text-white/20 select-none text-xs">|</span>
+
+        <div className="flex items-center gap-0.5" onClick={ev => ev.stopPropagation()}>
+          <button
+            type="button"
+            className="p-1 rounded-full text-[#adbac7] hover:text-white hover:bg-white/10 active:scale-95 transition"
+            onClick={e.previous}
+            title="上一首"
+            aria-label="上一首"
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconSkipBack /></span>
+          </button>
+          <button
+            type="button"
+            className="p-1.5 rounded-full text-primary hover:text-white hover:bg-primary/25 active:scale-95 transition"
+            onClick={e.toggle}
+            title={e.playing ? '暂停' : '播放'}
+            aria-label={e.playing ? '暂停' : '播放'}
+          >
+            <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4">{e.playing ? <IconPause /> : <IconPlay />}</span>
+          </button>
+          <button
+            type="button"
+            className="p-1 rounded-full text-[#adbac7] hover:text-white hover:bg-white/10 active:scale-95 transition"
+            onClick={e.next}
+            title="下一首"
+            aria-label="下一首"
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconSkipForward /></span>
+          </button>
+          <button
+            type="button"
+            className="p-1 rounded-full text-[#adbac7] hover:text-white hover:bg-white/10 active:scale-95 transition"
+            onClick={e.toggleMute}
+            title={e.muted ? '取消静音' : '静音'}
+            aria-label={e.muted ? '取消静音' : '静音'}
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5">{e.muted ? <IconMute /> : <IconVolume />}</span>
+          </button>
+        </div>
+
+        <span className="text-white/20 select-none text-xs">|</span>
+
+        <div className="flex items-center gap-0.5" onClick={ev => ev.stopPropagation()}>
+          <button
+            type="button"
+            className="p-1 rounded-full text-[#8b949e] hover:text-primary hover:bg-white/10 active:scale-95 transition"
+            onClick={() => setExpanded(true)}
+            title="展开详细控制面板"
+            aria-label="展开详细控制面板"
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconChevronUp /></span>
+          </button>
+          <button
+            type="button"
+            className="p-1 rounded-full text-[#8b949e] hover:text-danger hover:bg-white/10 active:scale-95 transition"
+            onClick={() => e.stop()}
+            title="停止并关闭伴听"
+            aria-label="停止并关闭伴听"
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconStop /></span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={bar}
+      className="audio-bar"
+      aria-label="全局伴听播放器"
+      onMouseEnter={resetIdleTimer}
+      onMouseMove={resetIdleTimer}
+      onTouchStart={resetIdleTimer}
+    >
+      {/* 顶栏：专辑封面 + 歌曲信息 + 窗口控制 */}
+      <div className="flex items-center gap-3">
+        <div
+          className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-black/40 border border-white/10 shadow-sm cursor-pointer"
+          onClick={onOpen}
+          title="点击打开正在收听页"
+        >
+          <img
+            src={audioCoverURL(e.track.id)}
+            alt=""
+            className="h-full w-full object-cover"
+            onError={(ev) => { (ev.currentTarget as HTMLElement).style.display = 'none'; }}
+          />
+          <div className="absolute inset-0 flex items-center justify-center text-sm text-muted select-none pointer-events-none">
+            🎵
+          </div>
+        </div>
+
+        <div className="min-w-0 flex-1 cursor-pointer" onClick={onOpen} title={tip}>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-semibold text-[#e6edf3] hover:text-primary transition">{e.track.title}</span>
+            {e.error ? <span className="text-xs text-danger font-normal truncate">({e.error})</span> : null}
+          </div>
+          <p className="truncate text-xs text-[#8b949e] mt-0.5">
+            {tagLine || e.albumTitle ? `${tagLine || e.albumTitle} · 第 ${e.position + 1}/${e.total} 首` : `第 ${e.position + 1}/${e.total} 首`}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            className={`p-1.5 rounded-lg text-xs transition ${pinned ? 'text-primary bg-primary/20 font-medium' : 'text-[#8b949e] hover:text-white hover:bg-white/10'}`}
+            onClick={() => { const next = !pinned; setPinned(next); if (!next) resetIdleTimer(); }}
+            title={pinned ? '已固定常显 (点击开启自动收起)' : '自动收起模式 (点击固定常显)'}
+          >
+            <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"><IconPin pinned={pinned} /></span>
+          </button>
+          <button
+            type="button"
+            className="p-1.5 rounded-lg text-[#8b949e] hover:text-white hover:bg-white/10 transition text-xs"
+            onClick={() => setExpanded(false)}
+            title="收起为胶囊"
+          >
+            <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"><IconChevronDown /></span>
+          </button>
+          <button
+            type="button"
+            className="p-1.5 rounded-lg text-[#8b949e] hover:text-[#ff7b72] hover:bg-white/10 transition text-xs"
+            onClick={() => e.stop()}
+            title="停止伴听"
+          >
+            <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"><IconClose /></span>
+          </button>
+        </div>
+      </div>
+
+      {/* 中栏：精美播放控制（快退、上一首、主播放/暂停、下一首、快进） */}
+      <div className="flex items-center justify-center gap-2 sm:gap-4 py-0.5">
+        <button
+          type="button"
+          className="p-1.5 rounded-full text-[#8b949e] hover:text-white hover:bg-white/10 active:scale-95 transition"
+          onClick={() => e.seekBy(-10)}
+          title="后退 10 秒"
+        >
+          <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"><IconRewind10 /></span>
+        </button>
+        <button
+          type="button"
+          className="p-2 rounded-full text-[#c9d1d9] hover:text-white hover:bg-white/10 active:scale-95 transition"
+          onClick={e.previous}
+          title="上一首"
+        >
+          <span className="w-5 h-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5"><IconSkipBack /></span>
+        </button>
+        <button
+          type="button"
+          className="h-10 w-10 rounded-full bg-primary text-[#0d1117] hover:bg-[#79b8ff] active:scale-95 shadow-md flex items-center justify-center transition"
+          onClick={e.toggle}
+          title={e.playing ? '暂停' : '播放'}
+        >
+          <span className="w-5 h-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5">{e.playing ? <IconPause /> : <IconPlay />}</span>
+        </button>
+        <button
+          type="button"
+          className="p-2 rounded-full text-[#c9d1d9] hover:text-white hover:bg-white/10 active:scale-95 transition"
+          onClick={e.next}
+          title="下一首"
+        >
+          <span className="w-5 h-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5"><IconSkipForward /></span>
+        </button>
+        <button
+          type="button"
+          className="p-1.5 rounded-full text-[#8b949e] hover:text-white hover:bg-white/10 active:scale-95 transition"
+          onClick={() => e.seekBy(30)}
+          title="前进 30 秒"
+        >
+          <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"><IconForward30 /></span>
+        </button>
+      </div>
+
+      {/* 进度条：时间 + 滑条 */}
+      <div className="flex items-center gap-2.5 text-xs font-mono text-[#8b949e] select-none px-0.5">
+        <span className="tabular-nums w-10 text-right text-[11px]">{formatTime(e.current)}</span>
+        <div className="relative flex-1 flex items-center py-1">
+          <input
+            type="range"
+            aria-label="播放进度"
+            min={0}
+            max={Math.max(1, e.duration)}
+            step={1}
+            value={e.current}
+            onChange={ev => e.seek(Number(ev.target.value))}
+            className="w-full h-1.5 rounded-full bg-white/15 appearance-none accent-primary cursor-pointer hover:h-2 transition-all focus:outline-none"
+          />
+        </div>
+        <span className="tabular-nums w-10 text-[11px]">{formatTime(e.duration)}</span>
+      </div>
+
+      {/* 底栏：音量、评分与辅助功能快捷胶囊 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5 text-xs text-[#8b949e]">
+        <div className="flex items-center gap-2">
+          <MusicRatingButtons id={e.track.id} engine={e} size="sm" />
+          <VolumeSliderPill tooltip="up" volume={e.volume} muted={e.muted} onToggleMute={e.toggleMute} onChangeVolume={e.setVolume} />
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto max-w-full py-0.5">
+          <button
+            type="button"
+            className={`px-2.5 py-1 rounded-full border transition text-xs flex items-center gap-1 ${e.mode !== 'list' ? 'border-primary/50 bg-primary/20 text-primary font-medium' : 'border-white/10 hover:border-white/20 text-[#c9d1d9] hover:text-white'}`}
+            onClick={e.cycleMode}
+            title={`播放模式：${modeLabel[e.mode]} (点击切换)`}
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><ModeIcon /></span>
+            <span>{modeLabel[e.mode]}</span>
+          </button>
+          <button
+            type="button"
+            className={`px-2 py-1 rounded-full border transition text-xs ${e.rate !== 1 ? 'border-primary/50 bg-primary/20 text-primary font-medium' : 'border-white/10 hover:border-white/20 text-[#c9d1d9] hover:text-white'}`}
+            onClick={e.cycleRate}
+            title={`播放倍速：${e.rate}× (点击切换)`}
+          >
+            {e.rate}×
+          </button>
+          <button
+            type="button"
+            className={`px-2.5 py-1 rounded-full border transition text-xs flex items-center gap-1 ${e.crossfade > 0 ? 'border-primary/50 bg-primary/20 text-primary font-medium' : 'border-white/10 hover:border-white/20 text-[#8b949e] hover:text-white'}`}
+            onClick={e.cycleCrossfade}
+            title={e.crossfade > 0 ? `淡入淡出：${e.crossfade} 秒 (点击切换)` : '淡入淡出：关 (点击开启)'}
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconCrossfade /></span>
+            <span>{e.crossfade > 0 ? `${e.crossfade}s` : '淡入关'}</span>
+          </button>
+          {e.queue.length > 0 ? (
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-full border border-primary/50 bg-primary/20 text-primary text-xs flex items-center gap-1 font-medium transition"
+              onClick={onOpen}
+              title={`待播队列：${e.queue.length} 首 (点击查看)`}
+            >
+              <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconQueue /></span>
+              <span>{e.queue.length} 首</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`px-2 py-1 rounded-full border transition text-xs flex items-center gap-1 ${e.sleepMinutes > 0 ? 'border-primary/50 bg-primary/20 text-primary font-medium' : 'border-white/10 hover:border-white/20 text-[#8b949e] hover:text-white'}`}
+            onClick={e.cycleSleep}
+            title={e.sleepMinutes > 0 ? `定时关闭：${e.sleepMinutes} 分钟后` : '定时关闭：关 (点击设置)'}
+          >
+            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5"><IconSleep /></span>
+            {e.sleepMinutes > 0 ? <span>{e.sleepMinutes}m</span> : null}
+          </button>
+        </div>
+      </div>
     </div>
-    <div className="audio-bar-progress"><span>{formatTime(e.current)}</span><input type="range" aria-label="播放进度" min={0} max={Math.max(1, e.duration)} step={1} value={e.current} onChange={ev => e.seek(Number(ev.target.value))} /><span>{formatTime(e.duration)}</span></div>
-    <div className="flex flex-wrap items-center gap-1.5">
-      <MusicRatingButtons id={e.track.id} engine={e} size="md" tooltip="up" />
-      <VolumeSliderPill tooltip="up" volume={e.volume} muted={e.muted} onToggleMute={e.toggleMute} onChangeVolume={e.setVolume} />
-      <ViewerIconButton tooltip="up" label="后退 10 秒" onClick={() => e.seekBy(-10)}><IconRewind10 /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" label="前进 30 秒" onClick={() => e.seekBy(30)}><IconForward30 /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" active={e.rate !== 1} badge={e.rate !== 1 ? `${e.rate}×` : undefined} label={`倍速：${e.rate}× (点击切换)`} onClick={e.cycleRate}><IconSpeed /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" active={e.mode !== 'list'} label={`模式：${modeLabel[e.mode]} (点击切换)`} onClick={e.cycleMode}><ModeIcon /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" active={e.crossfade > 0} badge={e.crossfade > 0 ? `${e.crossfade}s` : undefined} label={e.crossfade > 0 ? `音乐淡入淡出衔接：${e.crossfade} 秒 (点击切换)` : '音乐淡入淡出衔接：关 (点击开启)'} onClick={e.cycleCrossfade}><IconCrossfade /></ViewerIconButton>
-      {e.queue.length > 0 ? <ViewerIconButton tooltip="up" active badge={String(e.queue.length)} label={`待播队列：${e.queue.length} 首 (点击查看)`} onClick={onOpen}><IconQueue /></ViewerIconButton> : null}
-      <ViewerIconButton tooltip="up" active={e.sleepMinutes > 0} badge={e.sleepMinutes ? `${e.sleepMinutes}m` : undefined} label={e.sleepMinutes ? `定时关闭：${e.sleepMinutes} 分钟后` : '定时关闭'} onClick={e.cycleSleep}><IconSleep /></ViewerIconButton>
-      <ViewerIconButton tooltip="up" label="停止并收起" onClick={() => e.stop()}><IconStop /></ViewerIconButton>
-    </div>
-  </div>;
+  );
 }
 
 /** 列表曲目行共用的「下一首播放」插播按钮。 */

@@ -24,7 +24,7 @@ import (
 
 // SchemaVersion 写入每个数据库的 user_version。2 起为本模块格式；更早（agy 阶段遗留）拒绝打开。
 // 低版本按 upgrades 原地升级。
-const SchemaVersion = 3
+const SchemaVersion = 5
 
 // upgrades[v] 把版本 v 升到 v+1（只用于 index.db；其他库没有结构变化，只更新版本号）。
 var upgrades = map[int]string{
@@ -32,6 +32,10 @@ var upgrades = map[int]string{
 	ALTER TABLE posts ADD COLUMN width INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE posts ADD COLUMN height INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE posts ADD COLUMN duration REAL NOT NULL DEFAULT 0;`,
+	3: `ALTER TABLE posts ADD COLUMN fps REAL NOT NULL DEFAULT 0;
+	ALTER TABLE posts ADD COLUMN pix_fmt TEXT NOT NULL DEFAULT '';
+	ALTER TABLE posts ADD COLUMN audio TEXT NOT NULL DEFAULT '';`,
+	4: `ALTER TABLE posts ADD COLUMN bitrate INTEGER NOT NULL DEFAULT -1;`,
 }
 
 // DatabaseFiles 是本模块在 shortvideo/ 下拥有的数据库文件名。
@@ -69,10 +73,20 @@ CREATE TABLE IF NOT EXISTS posts (
 	codec       TEXT NOT NULL DEFAULT '',   -- 视频编码（ffprobe），'?' 表示探测失败
 	width       INTEGER NOT NULL DEFAULT 0, -- 显示宽高（已按旋转元数据调整）
 	height      INTEGER NOT NULL DEFAULT 0,
-	duration    REAL NOT NULL DEFAULT 0
+	duration    REAL NOT NULL DEFAULT 0,
+	fps         REAL NOT NULL DEFAULT 0,
+	pix_fmt     TEXT NOT NULL DEFAULT '',
+	audio       TEXT NOT NULL DEFAULT '',
+	bitrate     INTEGER NOT NULL DEFAULT -1 -- 视频码率，比特/秒；-1 表示还没写入
 );
 CREATE INDEX IF NOT EXISTS idx_posts_creator ON posts(creator_id, published DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_posts_order ON posts(published DESC, id DESC);`
+CREATE INDEX IF NOT EXISTS idx_posts_order ON posts(published DESC, id DESC);
+CREATE TABLE IF NOT EXISTS transcode_skips (
+	id     TEXT PRIMARY KEY,
+	size   INTEGER NOT NULL,
+	mtime  INTEGER NOT NULL,
+	reason TEXT NOT NULL DEFAULT ''
+);`
 
 const thumbSchema = `
 CREATE TABLE IF NOT EXISTS thumbnails (
@@ -120,6 +134,14 @@ func Open(dir string, readOnly bool) (*Store, error) {
 		if err := prepare(db, t.schema, readOnly); err != nil {
 			return nil, errors.Join(fmt.Errorf("%s: %w", t.name, err), s.Close())
 		}
+	}
+	if !readOnly {
+		_, _ = s.index.Exec(`CREATE TABLE IF NOT EXISTS transcode_skips (
+			id     TEXT PRIMARY KEY,
+			size   INTEGER NOT NULL,
+			mtime  INTEGER NOT NULL,
+			reason TEXT NOT NULL DEFAULT ''
+		)`)
 	}
 	return s, nil
 }
@@ -176,4 +198,25 @@ func (s *Store) Close() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// MarkTranscodeSkipped 记录一条已尝试转换但无法比原片更小的视频。
+// 记录与文件大小和修改时间绑定，原片一旦发生变动自动失效。
+func (s *Store) MarkTranscodeSkipped(id string, size, mtime int64, reason string) error {
+	if s.readOnly {
+		return errors.New("read-only library")
+	}
+	_, err := s.index.Exec(`INSERT INTO transcode_skips(id, size, mtime, reason) VALUES(?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, reason=excluded.reason`,
+		id, size, mtime, reason)
+	return err
+}
+
+// ClearTranscodeSkipped 清理某个视频的跳过标记。
+func (s *Store) ClearTranscodeSkipped(id string) error {
+	if s.readOnly {
+		return errors.New("read-only library")
+	}
+	_, err := s.index.Exec(`DELETE FROM transcode_skips WHERE id=?`, id)
+	return err
 }

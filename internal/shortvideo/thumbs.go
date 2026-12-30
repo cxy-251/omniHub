@@ -25,11 +25,12 @@ var ErrNoThumbnail = errors.New("thumbnail not available")
 // ErrToolMissing 表示系统缺少 ffmpeg，缩略图生成无法进行。
 var ErrToolMissing = errors.New("ffmpeg not found")
 
-// Thumbnail 返回作品的封面 JPEG。生成失败的作品也返回 ErrNoThumbnail。
-func (s *Store) Thumbnail(postID string) ([]byte, error) {
+// Thumbnail 返回与当前文件大小、修改时间一致的封面 JPEG。过期或生成失败时返回 ErrNoThumbnail。
+func (s *Store) Thumbnail(p Post) ([]byte, error) {
 	var data []byte
-	err := s.thumbs.QueryRow("SELECT data FROM thumbnails WHERE post_id=? AND failed=0 AND length(data) <= ?", postID, storage.MaxThumbnailReadBytes).Scan(&data)
-	if err != nil || len(data) == 0 {
+	var size, mtime int64
+	err := s.thumbs.QueryRow("SELECT data, source_size, source_mtime FROM thumbnails WHERE post_id=? AND failed=0 AND length(data) <= ?", p.ID, storage.MaxThumbnailReadBytes).Scan(&data, &size, &mtime)
+	if err != nil || len(data) == 0 || size != p.Size || mtime != p.MTime {
 		return nil, ErrNoThumbnail
 	}
 	return data, nil
