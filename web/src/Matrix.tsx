@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { webCodecs } from './codecs';
 import { feedPath, feedQuery, newSeed, sendEvent, trash as trashItem, like, useGroups, type Domain } from './feed';
-import { useAudio, type Engine } from './AudioEngine';
+import { formatTime, useAudio, type Engine, type Track } from './AudioEngine';
 import { mangaHandlesKeyboard } from './mangaState';
 import { chip, explain, notify, select, store, stored } from './ui';
 import { IconClose } from './ViewerControls';
@@ -325,9 +325,35 @@ function AccompanyModal({
 }) {
   const [tab, setTab] = useState<'book' | 'music'>(() => (albums.length ? 'book' : 'music'));
   const [query, setQuery] = useState('');
+  const [selectedAlbum, setSelectedAlbum] = useState<Album | null>(null);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [loadingTracks, setLoadingTracks] = useState(false);
+
+  useEffect(() => {
+    if (!selectedAlbum) {
+      setTracks([]);
+      return;
+    }
+    setLoadingTracks(true);
+    const controller = new AbortController();
+    api<Track[]>(`/api/media/audio/tracks?${new URLSearchParams({ path: selectedAlbum.id, limit: '200' })}`, { signal: controller.signal })
+      .then(list => {
+        setTracks(list ?? []);
+        setLoadingTracks(false);
+      })
+      .catch(() => {
+        setTracks([]);
+        setLoadingTracks(false);
+      });
+    return () => controller.abort();
+  }, [selectedAlbum?.id]);
+
   const q = query.trim().toLowerCase();
   const filteredArtists = q ? artists.filter(a => a.title.toLowerCase().includes(q)) : artists;
   const filteredAlbums = q ? albums.filter(a => a.title.toLowerCase().includes(q)) : albums;
+  const filteredTracks = q && selectedAlbum
+    ? tracks.filter(t => t.title.toLowerCase().includes(q) || String(t.index) === q)
+    : tracks;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md" onClick={onClose}>
@@ -362,7 +388,7 @@ function AccompanyModal({
             <button
               type="button"
               className={`px-3 py-1.5 rounded-xl text-xs font-medium transition flex items-center gap-1.5 ${tab === 'book' ? 'bg-primary text-[#0d1117] shadow-sm font-semibold' : 'text-[#c9d1d9] hover:bg-white/10'}`}
-              onClick={() => { setTab('book'); setQuery(''); }}
+              onClick={() => { setTab('book'); setSelectedAlbum(null); setQuery(''); }}
             >
               <span>📻 有声书 / 广播剧</span>
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${tab === 'book' ? 'bg-black/25 text-white' : 'bg-white/10 text-muted'}`}>{albums.length}</span>
@@ -370,7 +396,7 @@ function AccompanyModal({
             <button
               type="button"
               className={`px-3 py-1.5 rounded-xl text-xs font-medium transition flex items-center gap-1.5 ${tab === 'music' ? 'bg-primary text-[#0d1117] shadow-sm font-semibold' : 'text-[#c9d1d9] hover:bg-white/10'}`}
-              onClick={() => { setTab('music'); setQuery(''); }}
+              onClick={() => { setTab('music'); setSelectedAlbum(null); setQuery(''); }}
             >
               <span>🎵 音乐库</span>
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${tab === 'music' ? 'bg-black/25 text-white' : 'bg-white/10 text-muted'}`}>{artists.length}</span>
@@ -380,7 +406,7 @@ function AccompanyModal({
           <div className="flex items-center gap-2">
             <input
               type="text"
-              placeholder={tab === 'book' ? '搜索有声书…' : '搜索歌手…'}
+              placeholder={tab === 'book' ? (selectedAlbum ? '搜索集数 / 标题…' : '搜索有声书…') : '搜索歌手…'}
               value={query}
               onChange={e => setQuery(e.target.value)}
               className="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-[#e6edf3] placeholder:text-muted focus:outline-none focus:border-primary w-28 sm:w-40"
@@ -403,7 +429,76 @@ function AccompanyModal({
         {/* Level 2: Content Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {tab === 'book' ? (
-            filteredAlbums.length ? (
+            selectedAlbum ? (
+              /* 进入有声书具体专辑的选集层 */
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/5">
+                  <button
+                    type="button"
+                    className="flex items-center gap-1.5 text-xs text-primary hover:underline font-medium"
+                    onClick={() => setSelectedAlbum(null)}
+                  >
+                    <span>← 返回有声书列表</span>
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted truncate max-w-[160px] sm:max-w-xs font-semibold text-[#e6edf3]">
+                      《{selectedAlbum.title}》
+                    </span>
+                    <button
+                      type="button"
+                      className="px-2.5 py-1 rounded-lg bg-primary/20 hover:bg-primary/30 text-primary text-xs font-medium transition"
+                      onClick={() => {
+                        audio?.continueAlbum(selectedAlbum.id, selectedAlbum.title);
+                        onClose();
+                      }}
+                    >
+                      ▶ 从断点继续
+                    </button>
+                  </div>
+                </div>
+
+                {loadingTracks ? (
+                  <div className="py-12 text-center text-muted text-xs">正在加载分集清单…</div>
+                ) : filteredTracks.length ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {filteredTracks.map(t => {
+                      const isCurrent = audio?.track?.id === t.id;
+                      return (
+                        <div
+                          key={t.id}
+                          className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition cursor-pointer select-none ${isCurrent ? 'border-primary bg-primary/20' : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/10'}`}
+                          onClick={() => {
+                            audio?.open(selectedAlbum.id, selectedAlbum.title, t.index - 1, true);
+                            onClose();
+                          }}
+                        >
+                          <span className={`text-xs font-mono w-6 text-center font-bold ${isCurrent ? 'text-primary' : 'text-muted'}`}>
+                            {t.index}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className={`text-xs font-medium truncate ${isCurrent ? 'text-primary font-semibold' : 'text-[#e6edf3]'}`}>
+                              {t.title}
+                            </p>
+                            <div className="flex items-center gap-2 mt-0.5 text-[10px] text-[#8b949e]">
+                              <span>{formatTime(t.duration)}</span>
+                              {t.offset > 3 ? (
+                                <span className="text-primary/90">已听至 {formatTime(t.offset)}</span>
+                              ) : null}
+                            </div>
+                          </div>
+                          {isCurrent && audio?.playing ? (
+                            <span className="text-xs text-primary font-semibold shrink-0 animate-pulse">▶ 正在播</span>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="py-12 text-center text-muted text-xs">没有找到匹配的分集</div>
+                )}
+              </div>
+            ) : filteredAlbums.length ? (
+              /* 有声书专辑列表 */
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {filteredAlbums.map(a => {
                   const active = audio?.albumId === a.id;
@@ -411,10 +506,7 @@ function AccompanyModal({
                     <div
                       key={a.id}
                       className={`flex items-center gap-3 p-3 rounded-xl border transition cursor-pointer select-none ${active ? 'border-primary bg-primary/15' : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/10'}`}
-                      onClick={() => {
-                        audio?.continueAlbum(a.id, a.title);
-                        onClose();
-                      }}
+                      onClick={() => setSelectedAlbum(a)}
                     >
                       <div className="h-12 w-12 rounded-lg bg-black/40 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden text-xl">
                         {a.cover_path ? (
@@ -429,9 +521,27 @@ function AccompanyModal({
                           {a.track_count ? `${a.track_count} 集` : '专辑'} {a.library_name ? `· ${a.library_name}` : ''}
                         </p>
                       </div>
-                      {active && audio?.playing ? (
-                        <span className="text-xs text-primary font-medium shrink-0 animate-pulse">▶ 伴听中</span>
-                      ) : null}
+                      <div className="flex items-center gap-1.5 shrink-0" onClick={ev => ev.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="px-2 py-1 rounded-lg bg-primary/20 hover:bg-primary/30 text-primary text-xs font-medium transition"
+                          onClick={() => {
+                            audio?.continueAlbum(a.id, a.title);
+                            onClose();
+                          }}
+                          title="从上次断点继续播放"
+                        >
+                          {active && audio?.playing ? '伴听中' : '▶ 接着听'}
+                        </button>
+                        <button
+                          type="button"
+                          className="p-1 rounded-lg text-[#8b949e] hover:text-white hover:bg-white/10 text-xs transition"
+                          onClick={() => setSelectedAlbum(a)}
+                          title="选集"
+                        >
+                          选集 ›
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
