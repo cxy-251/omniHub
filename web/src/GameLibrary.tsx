@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, post, request } from './api';
 import { button, chip, explain, notify, select, store, stored } from './ui';
 
-type Game = { id: string; name: string; category: string; library_id: string; favorite?: boolean; last_played_at?: string; play_time_sec?: number };
+type Game = { id: string; name: string; category: string; library_id: string; favorite?: boolean; marked_delete?: boolean; size_bytes?: number; last_played_at?: string; play_time_sec?: number };
 type Grant = { token: string; kind: 'html' | 'retro'; url: string; expires_at: string; system?: string; bios?: string; bios_missing?: string; unsupported?: boolean; bios_lacking?: string[] };
 const allCategories = [['rpg', 'RPG'], ['slg', 'SLG'], ['retro', '模拟器']] as const;
 const art = (g: Game) => `/api/games/art?${new URLSearchParams({ library_id: g.library_id, id: g.id })}`;
@@ -31,9 +31,11 @@ export default function GameLibrary({ loggedIn = false }: { loggedIn?: boolean }
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const presentCats = allCategories.filter(([val]) => games.some(g => g.category === val));
+  const markedDeleteCount = games.filter(g => g.marked_delete).length;
   const categories: (readonly [string, string])[] = [
     ['', '全部'],
     ...(loggedIn ? [['fav', '★ 收藏'] as const] : []),
+    ...(loggedIn && markedDeleteCount > 0 ? [['delete', `🗑️ 待清理 (${markedDeleteCount})`] as const] : []),
     ...presentCats,
   ];
   const activeCat = categories.some(([val]) => val === category) ? category : '';
@@ -53,8 +55,42 @@ export default function GameLibrary({ loggedIn = false }: { loggedIn?: boolean }
       .then(() => setGames(list => list.map(g => g.id === game.id ? { ...g, favorite: next } : g)))
       .catch((failure: Error) => notify(explain(failure, '收藏')));
   };
+  const markDelete = (game: Game) => {
+    const next = !game.marked_delete;
+    post('/api/games/mark-delete', { id: game.id, marked: next })
+      .then(() => {
+        setGames(list => list.map(g => (g.id === game.id ? { ...g, marked_delete: next } : g)));
+        notify(next ? `已将《${game.name}》标记为待清理` : `已取消《${game.name}》的待删标记`);
+      })
+      .catch((failure: Error) => notify(explain(failure, '标记待清理')));
+  };
+  const deleteGame = (game: Game) => {
+    if (!window.confirm(`确认将《${game.name}》移入系统回收站以释放存储空间吗？`)) return;
+    post<{ deleted: number; freed_bytes: number }>('/api/games/delete', { id: game.id, library_id: game.library_id })
+      .then(res => {
+        setGames(list => list.filter(g => g.id !== game.id));
+        const sz = res.freed_bytes >= 1e9 ? `${(res.freed_bytes / 1e9).toFixed(2)} GB` : `${(res.freed_bytes / 1e6).toFixed(1)} MB`;
+        notify(`已将《${game.name}》移入系统回收站，释放约 ${sz} 空间`);
+      })
+      .catch((failure: Error) => notify(explain(failure, '删除游戏')));
+  };
+  const batchDeleteMarked = () => {
+    const targets = games.filter(g => g.marked_delete);
+    if (!targets.length) return;
+    const totalBytes = targets.reduce((sum, g) => sum + (g.size_bytes || 0), 0);
+    const sz = totalBytes >= 1e9 ? `${(totalBytes / 1e9).toFixed(2)} GB` : `${(totalBytes / 1e6).toFixed(1)} MB`;
+    if (!window.confirm(`确认将全部 ${targets.length} 款待删游戏移入系统回收站吗？\n预计可释放约 ${sz} 存储空间。`)) return;
+    post<{ deleted: number; freed_bytes: number }>('/api/games/delete', { ids: targets.map(g => g.id) })
+      .then(res => {
+        const targetSet = new Set(targets.map(g => g.id));
+        setGames(list => list.filter(g => !targetSet.has(g.id)));
+        const freed = res.freed_bytes >= 1e9 ? `${(res.freed_bytes / 1e9).toFixed(2)} GB` : `${(res.freed_bytes / 1e6).toFixed(1)} MB`;
+        notify(`已清空 ${res.deleted} 款待删游戏，成功释放约 ${freed} 空间！`);
+      })
+      .catch((failure: Error) => notify(explain(failure, '批量删除游戏')));
+  };
   const needle = query.trim().toLowerCase();
-  const shown = games.filter(g => (activeCat === 'fav' ? g.favorite : !activeCat || g.category === activeCat) && (!needle || g.name.toLowerCase().includes(needle)));
+  const shown = games.filter(g => (activeCat === 'fav' ? g.favorite : activeCat === 'delete' ? g.marked_delete : !activeCat || g.category === activeCat) && (!needle || g.name.toLowerCase().includes(needle)));
   const isRetroGroupView = (activeCat === 'retro' || (activeCat === '' && presentCats.length === 1 && presentCats[0][0] === 'retro')) && !needle;
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center gap-1.5">
@@ -62,16 +98,37 @@ export default function GameLibrary({ loggedIn = false }: { loggedIn?: boolean }
       <input className={`${select} ml-auto w-44`} placeholder="搜索游戏" value={query} onChange={e => setQuery(e.target.value)} />
       <button className={button} disabled={loading} onClick={() => setRevision(value => value + 1)}>刷新</button>
     </div>
+    {activeCat === 'delete' ? (
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-[#ff7b72]/40 bg-[#ff7b72]/10 text-sm">
+        <div>
+          <p className="font-semibold text-[#ff7b72]">
+            已标记待清理游戏：{shown.length} 款，共占用 {formatSize(shown.reduce((sum, g) => sum + (g.size_bytes || 0), 0))}
+          </p>
+          <p className="text-xs text-muted mt-0.5">
+            这些是你玩过标记为不好玩、不值得留的游戏。存储紧张时可在此一键移入系统回收站释放物理空间。
+          </p>
+        </div>
+        {shown.length > 0 ? (
+          <button
+            type="button"
+            className="px-3 py-1.5 rounded-lg bg-danger hover:bg-danger/80 text-white text-xs font-medium transition shadow-sm"
+            onClick={batchDeleteMarked}
+          >
+            一键清空全部待删游戏
+          </button>
+        ) : null}
+      </div>
+    ) : null}
     {error ? <p role="alert" className="whitespace-pre-wrap text-danger">{error}</p> : null}
     {loading ? <p role="status">正在加载游戏…</p> : isRetroGroupView ? <div className="space-y-4">
       {[...franchises.map(([key, label]) => [key, label] as const), ['other', '🕹️ 其他复古经典'] as const].map(([key, label]) => {
         const list = shown.filter(g => franchiseOf(g) === key);
         return list.length ? <div key={key} className="space-y-2"><h3 className="text-sm font-semibold text-muted">{label} <span className="text-xs">{list.length}</span></h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">{list.map(game => <Card key={game.id} game={game} loggedIn={loggedIn} onFavorite={favorite} />)}</div></div> : null;
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">{list.map(game => <Card key={game.id} game={game} loggedIn={loggedIn} isDeleteView={false} onFavorite={favorite} onMarkDelete={markDelete} onDelete={deleteGame} />)}</div></div> : null;
       })}
     </div> : <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-      {shown.map(game => <Card key={game.id} game={game} loggedIn={loggedIn} onFavorite={favorite} />)}
-      {!shown.length ? <p className="col-span-full text-muted">{activeCat === 'fav' ? '还没有收藏的游戏。' : '没有匹配的游戏。'}</p> : null}
+      {shown.map(game => <Card key={game.id} game={game} loggedIn={loggedIn} isDeleteView={activeCat === 'delete'} onFavorite={favorite} onMarkDelete={markDelete} onDelete={deleteGame} />)}
+      {!shown.length ? <p className="col-span-full text-muted">{activeCat === 'fav' ? '还没有收藏的游戏。' : activeCat === 'delete' ? '还没有标记为待删除的游戏。' : '没有匹配的游戏。'}</p> : null}
     </div>}
   </section>;
 }
@@ -82,7 +139,26 @@ function playTime(sec: number) {
   return h > 0 ? `${h} 小时 ${m} 分` : `${Math.max(1, m)} 分钟`;
 }
 
-function Card({ game, loggedIn, onFavorite }: { game: Game; loggedIn: boolean; onFavorite(g: Game): void }) {
+function formatSize(bytes?: number) {
+  if (!bytes || bytes <= 0) return '';
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(0)} MB`;
+}
+
+function Card({
+  game,
+  loggedIn,
+  isDeleteView = false,
+  onFavorite,
+  onMarkDelete,
+  onDelete,
+}: {
+  game: Game;
+  loggedIn: boolean;
+  isDeleteView?: boolean;
+  onFavorite(g: Game): void;
+  onMarkDelete(g: Game): void;
+  onDelete(g: Game): void;
+}) {
   const system = game.category === 'retro' ? systemOf(game) : '';
   return <article className="group relative overflow-hidden rounded-lg border border-line bg-panel hover:border-primary">
         <a className="block" href={playUrl(game)} target="_blank" rel="noopener" title={`在新标签页打开 ${game.name}`}>
@@ -92,9 +168,43 @@ function Card({ game, loggedIn, onFavorite }: { game: Game; loggedIn: boolean; o
             {system ? <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 text-xs text-white">{system}</span> : null}
           </div>
           <p className="truncate px-2 pt-1 text-sm">{system ? game.name.replace(/\s*\([^()]+\)\s*$/, '') : game.name}</p>
-          <p className="truncate px-2 pb-1.5 text-xs text-muted">{game.category === 'retro' ? `模拟器 · ${system || '未知机种'}` : game.category.toUpperCase()}{game.play_time_sec ? ` · ${playTime(game.play_time_sec)}` : ''}</p>
+          <p className="truncate px-2 pb-1.5 text-xs text-muted">
+            {game.category === 'retro' ? `模拟器 · ${system || '未知机种'}` : game.category.toUpperCase()}
+            {game.size_bytes ? ` · ${formatSize(game.size_bytes)}` : ''}
+            {game.play_time_sec ? ` · ${playTime(game.play_time_sec)}` : ''}
+          </p>
         </a>
-        {loggedIn ? <button className={`absolute right-1 top-1 rounded-full bg-black/60 px-1.5 text-sm ${game.favorite ? 'text-[#e3b341]' : 'text-white/70 opacity-60 hover:opacity-100'}`} onClick={() => onFavorite(game)} title={game.favorite ? '取消收藏' : '收藏'}>{game.favorite ? '★' : '☆'}</button> : null}
+        {loggedIn ? (
+          <div className="absolute right-1 top-1 flex items-center gap-1 z-10" onClick={e => e.stopPropagation()}>
+            <button
+              type="button"
+              className={`rounded-full px-1.5 py-0.5 text-xs transition ${game.marked_delete ? 'bg-danger/90 text-white font-bold shadow' : 'bg-black/70 text-white/70 opacity-60 hover:opacity-100'}`}
+              onClick={e => { e.preventDefault(); onMarkDelete(game); }}
+              title={game.marked_delete ? '已标记待清理（点击取消）' : '标记为待删除（不好玩/不留）'}
+            >
+              🗑️
+            </button>
+            <button
+              type="button"
+              className={`rounded-full bg-black/70 px-1.5 py-0.5 text-xs transition ${game.favorite ? 'text-[#e3b341]' : 'text-white/70 opacity-60 hover:opacity-100'}`}
+              onClick={e => { e.preventDefault(); onFavorite(game); }}
+              title={game.favorite ? '取消收藏' : '收藏'}
+            >
+              {game.favorite ? '★' : '☆'}
+            </button>
+          </div>
+        ) : null}
+        {isDeleteView ? (
+          <div className="p-2 pt-0" onClick={e => e.stopPropagation()}>
+            <button
+              type="button"
+              className="w-full py-1 text-xs rounded-md bg-danger/20 hover:bg-danger text-[#ff7b72] hover:text-white font-medium transition"
+              onClick={e => { e.preventDefault(); onDelete(game); }}
+            >
+              移入回收站
+            </button>
+          </div>
+        ) : null}
       </article>;
 }
 

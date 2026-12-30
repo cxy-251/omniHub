@@ -57,6 +57,13 @@ func Open(path string) (*DB, error) {
 		user_id INTEGER NOT NULL, game_id TEXT NOT NULL, created_at TEXT NOT NULL,
 		PRIMARY KEY(user_id, game_id)
 	);
+	CREATE TABLE IF NOT EXISTS game_marked_delete (
+		user_id INTEGER NOT NULL, game_id TEXT NOT NULL, created_at TEXT NOT NULL,
+		PRIMARY KEY(user_id, game_id)
+	);
+	CREATE TABLE IF NOT EXISTS game_sizes (
+		game_id TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL, dir_mtime INTEGER NOT NULL, updated_at TEXT NOT NULL
+	);
 	CREATE TABLE IF NOT EXISTS shortvideo_pins (
 		user_id INTEGER NOT NULL, creator_id TEXT NOT NULL, created_at TEXT NOT NULL,
 		PRIMARY KEY(user_id, creator_id)

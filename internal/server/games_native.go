@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -18,6 +19,7 @@ import (
 	"omnihub/internal/games"
 	"omnihub/internal/userstate"
 	"omnihub/internal/library"
+	"omnihub/internal/platform"
 )
 
 // 网页游戏分类（只在 Web 端展示与运行，规格 4.2）。
@@ -44,12 +46,13 @@ func (r *Router) categoryDir(libID, category string) (string, error) {
 
 type gameEntry struct {
 	games.Entry
-	Kind         string    `json:"kind,omitempty"` // "sc2" 表示星际争霸 2 对战面板
-	Favorite     bool      `json:"favorite,omitempty"`
-	PlayTimeSec  int64     `json:"play_time_sec,omitempty"`
-	LastPlayedAt time.Time `json:"last_played_at,omitzero"`
-	// Profile 是硬件画像（游戏在自己的 scope 里跑过才有）
-	Profile *userstate.GameProfile `json:"profile,omitempty"`
+	Kind         string                 `json:"kind,omitempty"` // "sc2" 表示星际争霸 2 对战面板
+	Favorite     bool                   `json:"favorite,omitempty"`
+	MarkedDelete bool                   `json:"marked_delete,omitempty"`
+	SizeBytes    int64                  `json:"size_bytes,omitempty"`
+	PlayTimeSec  int64                  `json:"play_time_sec,omitempty"`
+	LastPlayedAt time.Time              `json:"last_played_at,omitzero"`
+	Profile      *userstate.GameProfile `json:"profile,omitempty"`
 }
 
 // handleGameList 列出当前端可见的全部游戏（各库合并，同一分类同名目录只取第一个库）。
@@ -99,11 +102,16 @@ func (r *Router) handleGameList(w http.ResponseWriter, req *http.Request) {
 	if r.sc2Available() && auth.ClientFromContext(req.Context()) == auth.TargetGUI && (want == "" || want == "wine") && access.gameCategory("wine") {
 		out = append(out, gameEntry{Entry: games.Entry{ID: sc2GameID, Name: "星际争霸 II", Category: "wine", Folder: "StarCraft II"}, Kind: "sc2"})
 	}
-	// 账号收藏与游玩时长（时长按 100 个一批查询）。
+	// 账号收藏、待删标记与游玩时长（时长按 100 个一批查询）。
 	if user.ID > 0 && r.userState != nil {
 		if fav, err := r.userState.GameFavorites(req.Context(), user.ID); err == nil {
 			for i := range out {
 				out[i].Favorite = fav[out[i].ID]
+			}
+		}
+		if del, err := r.userState.GameMarkedDeletes(req.Context(), user.ID); err == nil {
+			for i := range out {
+				out[i].MarkedDelete = del[out[i].ID]
 			}
 		}
 		for start := 0; start < len(out); start += 100 {
@@ -129,6 +137,20 @@ func (r *Router) handleGameList(w http.ResponseWriter, req *http.Request) {
 				}
 			}
 		}
+	}
+	if r.userState != nil {
+		allIDs := make([]string, len(out))
+		for i, g := range out {
+			allIDs[i] = g.ID
+		}
+		if cachedSizes, err := r.userState.GameSizes(req.Context(), allIDs); err == nil {
+			for i := range out {
+				if sz, ok := cachedSizes[out[i].ID]; ok && sz > 0 {
+					out[i].SizeBytes = sz
+				}
+			}
+		}
+		go r.warmGameSizes(out)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -164,6 +186,137 @@ func (r *Router) gameDir(libID, id string) (category, dir string, err error) {
 		return "", "", errors.New("game directory not found")
 	}
 	return category, dir, nil
+}
+
+// warmGameSizes 在后台遍历未缓存大小的游戏目录并持久化到 user_state.db，查一次永久复用。
+func (r *Router) warmGameSizes(entries []gameEntry) {
+	if r.userState == nil {
+		return
+	}
+	for _, g := range entries {
+		if g.SizeBytes > 0 || g.ID == sc2GameID || g.LibraryID == "" {
+			continue
+		}
+		_, dir, err := r.gameDir(g.LibraryID, g.ID)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			continue
+		}
+		var total int64
+		_ = filepath.Walk(dir, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && fi != nil && fi.Mode().IsRegular() {
+				total += fi.Size()
+			}
+			return nil
+		})
+		if total > 0 {
+			_ = r.userState.SaveGameSize(context.Background(), g.ID, total, info.ModTime().UnixNano())
+		}
+	}
+}
+
+func (r *Router) handleGameMarkDelete(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !r.checkSectionAccess(w, req, "games", auth.TargetAll) {
+		return
+	}
+	user := auth.UserFromContext(req.Context())
+	if user.ID <= 0 || r.userState == nil {
+		http.Error(w, "user required", http.StatusUnauthorized)
+		return
+	}
+	var in struct {
+		ID     string `json:"id"`
+		Marked bool   `json:"marked"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&in); err != nil || in.ID == "" {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	if err := r.userState.SetGameMarkedDelete(req.Context(), user.ID, in.ID, in.Marked); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (r *Router) handleGameDelete(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !r.checkSectionAccess(w, req, "games", auth.TargetAll) {
+		return
+	}
+	user := auth.UserFromContext(req.Context())
+	if user.Role != auth.RoleAdmin {
+		http.Error(w, "admin required", http.StatusForbidden)
+		return
+	}
+	var in struct {
+		ID        string   `json:"id"`
+		IDs       []string `json:"ids"`
+		LibraryID string   `json:"library_id"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	targets := in.IDs
+	if len(targets) == 0 && in.ID != "" {
+		targets = []string{in.ID}
+	}
+	if len(targets) == 0 {
+		http.Error(w, "no target games", 400)
+		return
+	}
+	deleted := 0
+	freedBytes := int64(0)
+	for _, id := range targets {
+		if id == sc2GameID {
+			continue
+		}
+		libID := in.LibraryID
+		if libID == "" {
+			for _, lib := range r.libMgr.ListLibraries() {
+				if _, d, err := r.gameDir(lib.ID, id); err == nil && d != "" {
+					libID = lib.ID
+					break
+				}
+			}
+		}
+		if libID == "" {
+			continue
+		}
+		_, dir, err := r.gameDir(libID, id)
+		if err != nil {
+			continue
+		}
+		var sz int64
+		_ = filepath.Walk(dir, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && fi != nil && fi.Mode().IsRegular() {
+				sz += fi.Size()
+			}
+			return nil
+		})
+		if err := platform.Trash(dir); err != nil {
+			continue
+		}
+		deleted++
+		freedBytes += sz
+		if r.userState != nil {
+			_ = r.userState.SetGameMarkedDelete(req.Context(), user.ID, id, false)
+			_ = r.userState.SetGameFavorite(req.Context(), user.ID, id, false)
+			_ = r.userState.RemoveGameSize(req.Context(), id)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "freed_bytes": freedBytes, "status": "ok"})
 }
 
 // handleGameFavorite 收藏或取消收藏：{"id": "分类/目录名", "favorite": true}。

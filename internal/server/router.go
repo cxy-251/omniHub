@@ -346,6 +346,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("/api/games/icon", r.handleGameIcon)
 	r.mux.HandleFunc("/api/games/art", r.handleGameArt)
 	r.mux.HandleFunc("/api/games/favorite", r.handleGameFavorite)
+	r.mux.HandleFunc("/api/games/mark-delete", r.handleGameMarkDelete)
+	r.mux.HandleFunc("/api/games/delete", r.handleGameDelete)
 	r.mux.HandleFunc("/api/sc2/status", r.handleSC2Status)
 	r.mux.HandleFunc("/api/sc2/maps", r.handleSC2Maps)
 	r.mux.HandleFunc("/api/sc2/thumb", r.handleSC2Thumb)
