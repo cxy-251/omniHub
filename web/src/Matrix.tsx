@@ -373,9 +373,12 @@ function AccompanyModal({
     : tracks;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex justify-center items-start pt-12 sm:pt-14 pb-4 px-3 bg-black/75 backdrop-blur-md overflow-hidden"
+      onClick={onClose}
+    >
       <div
-        className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-2xl border border-[#30363d] bg-[#161b22]/95 shadow-2xl overflow-hidden text-white"
+        className="w-full max-w-2xl h-[72vh] sm:h-[76vh] flex flex-col rounded-2xl border border-[#30363d] bg-[#161b22]/95 shadow-2xl overflow-hidden text-white"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
