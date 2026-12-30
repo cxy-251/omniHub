@@ -403,16 +403,14 @@ FocusScope {
                     }
                     Component {
                         id: videoScreen
-                        Item {
+                        MpvItem {
                             readonly property bool landscape: !!(slot.post && slot.post.width > slot.post.height)
-                            MpvItem {
-                                anchors.centerIn: parent
-                                width: parent.landscape ? parent.height : parent.width
-                                height: parent.landscape ? parent.width : parent.height
-                                rotation: parent.landscape ? 90 : 0
-                                volume: slot.audible ? 100 : 0
-                                onPlaybackEnded: { feed.event(slot.post, "complete"); slot.step(1, true) }
-                            }
+                            anchors.centerIn: parent
+                            width: landscape ? parent.height : parent.width
+                            height: landscape ? parent.width : parent.height
+                            rotation: landscape ? 90 : 0
+                            volume: slot.audible ? 100 : 0
+                            onPlaybackEnded: { feed.event(slot.post, "complete"); slot.step(1, true) }
                         }
                     }
                     Component {

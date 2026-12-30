@@ -336,15 +336,32 @@ function AccompanyModal({
     }
     setLoadingTracks(true);
     const controller = new AbortController();
-    api<Track[]>(`/api/media/audio/tracks?${new URLSearchParams({ path: selectedAlbum.id, limit: '200' })}`, { signal: controller.signal })
-      .then(list => {
-        setTracks(list ?? []);
+    (async () => {
+      const all: Track[] = [];
+      let offset = 0;
+      for (let page = 0; page < 10; page++) {
+        try {
+          const list = await api<Track[]>(
+            `/api/media/audio/tracks?${new URLSearchParams({
+              path: selectedAlbum.id,
+              limit: '100',
+              offset: String(offset),
+            })}`,
+            { signal: controller.signal }
+          );
+          if (!list || !list.length) break;
+          all.push(...list);
+          if (list.length < 100) break;
+          offset += list.length;
+        } catch (_) {
+          break;
+        }
+      }
+      if (!controller.signal.aborted) {
+        setTracks(all);
         setLoadingTracks(false);
-      })
-      .catch(() => {
-        setTracks([]);
-        setLoadingTracks(false);
-      });
+      }
+    })();
     return () => controller.abort();
   }, [selectedAlbum?.id]);
 
