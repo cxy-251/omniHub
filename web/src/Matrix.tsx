@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { webCodecs } from './codecs';
 import { feedPath, feedQuery, newSeed, sendEvent, trash as trashItem, like, useGroups, type Domain } from './feed';
-import { useAudio } from './AudioEngine';
+import { useAudio, type Engine } from './AudioEngine';
 import { mangaHandlesKeyboard } from './mangaState';
 import { chip, explain, notify, select, store, stored } from './ui';
+import { IconClose } from './ViewerControls';
 
 // 多联放映（短视频与相册共用，与桌面端一致）：2/3 屏并排。
 //   shortvideo：视频（只取本浏览器能解码的编码），播完换下一条；横屏只在播放时旋转显示，不改文件
@@ -13,7 +14,7 @@ import { chip, explain, notify, select, store, stored } from './ui';
 type Item = { id: string; library_id: string; collection?: string; liked?: boolean; creator_id?: string; title?: string; published?: string; width?: number; height?: number; size?: number };
 type Slot = { channel: string; shuffle: boolean; muted: boolean; seed: number; index: number; itemId: string; pos: number };
 type Prefs = { screens: number; focusAudio: boolean; slideSeconds: number; slots: Slot[] };
-type Album = { id: string; title: string };
+type Album = { id: string; title: string; track_count?: number; cover_path?: string; library_name?: string };
 type Artist = Album & { main_artist: boolean };
 
 const newSlot = (): Slot => ({ channel: 'recommend', shuffle: true, muted: false, seed: newSeed(), index: 0, itemId: '', pos: 0 });
@@ -165,6 +166,7 @@ export default function Matrix({ domain, isAdmin = false, loggedIn = false, onEx
   const [focused, setFocused] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [help, setHelp] = useState(false);
+  const [accompanyOpen, setAccompanyOpen] = useState(false);
   const [toast, setToast] = useState(() => stored('omnihub.matrix.seenHelp', false) ? '' : '按 ? 查看快捷键');
   useEffect(() => { if (audio?.error) setToast(audio.error); }, [audio?.error]);
   useEffect(() => store('omnihub.matrix.seenHelp', true), []);
@@ -265,28 +267,19 @@ export default function Matrix({ domain, isAdmin = false, loggedIn = false, onEx
       {isVideo ? <button className={chip(cfg.muted)} onClick={() => setSlot(focused, { muted: !cfg.muted })} title="M">{cfg.muted ? '🔇' : '🔊'}</button> : null}
       {loggedIn ? <button className={chip(!!focusedHandle?.item?.liked)} disabled={!focusedHandle?.item} onClick={() => focusedHandle?.toggleLike()} title="Z">{focusedHandle?.item?.liked ? '♥ 已赞' : '♡ 点赞'}</button> : null}
       {isAdmin ? <button className={chip(trashArmed)} disabled={!focusedHandle?.item} onClick={trashFocused} title="Delete 按两次">{trashArmed ? '再点一次确认' : '🗑 回收站'}</button> : null}
-      {audio && (artists.length || albums.length || currentUnlisted) ? <select aria-label="伴听" className={`${select} max-w-44`} value={accompanying ? audio.albumId : ''} title="伴听：音乐或有声书（B 暂停/继续）" onChange={e => {
-        const id = e.target.value;
-        if (!id) { if (audio.playing) audio.toggle(); }
-        else if (audio.albumId === id && audio.track) { if (!audio.playing) audio.toggle(); }
-        else {
-          const music = [...musicCollections, ...mainArtists].find(a => a.id === id);
-          if (music) audio.open(music.id, music.title, 0, true);
-          else { const book = albums.find(a => a.id === id); if (book) audio.continueAlbum(book.id, book.title); }
-        }
-      }}>
-        <option value="">🎧 伴听：关</option>
-        {artists.length ? <optgroup label="音乐">
-          {musicCollections.map(a => <option key={a.id} value={a.id}>音乐 · {a.title}</option>)}
-        </optgroup> : null}
-        {mainArtists.length ? <optgroup label="常听歌手">
-          {mainArtists.map(a => <option key={a.id} value={a.id}>音乐 · {a.title}</option>)}
-        </optgroup> : null}
-        {albums.length ? <optgroup label="有声书">
-          {albums.map(a => <option key={a.id} value={a.id}>有声书 · {a.title}</option>)}
-        </optgroup> : null}
-        {currentUnlisted ? <option value={audio.albumId}>当前 · {audio.albumTitle}</option> : null}
-      </select> : null}
+      {audio && (artists.length || albums.length || currentUnlisted) ? (
+        <button
+          className={`${chip(accompanying)} flex items-center gap-1.5 max-w-[200px] sm:max-w-[240px]`}
+          onClick={() => { setAccompanyOpen(true); setBarShown(true); }}
+          title="选择伴听音乐或有声书 (快捷键 B 暂停/继续)"
+        >
+          <span>🎧 伴听:</span>
+          <span className="truncate max-w-[100px] sm:max-w-[150px]">
+            {accompanying ? (audio.albumTitle || '播放中') : '关'}
+          </span>
+          <span className="text-xs opacity-70">▾</span>
+        </button>
+      ) : null}
       <button className={`${chip(help)} ml-auto`} onClick={() => setHelp(v => !v)} title="? 或 H">⌨ 快捷键</button>
       <button className={chip(false)} onClick={toggleFullscreen} title="F">全屏</button>
       <button className={chip(pinned)} onClick={() => setPinned(v => !v)} title="Tab">📌</button>
@@ -305,5 +298,229 @@ export default function Matrix({ domain, isAdmin = false, loggedIn = false, onEx
         <p className="mt-2 text-xs text-muted">按 Esc 或点击任意处关闭</p>
       </div>
     </div> : null}
+    {accompanyOpen ? (
+      <AccompanyModal
+        audio={audio}
+        albums={albums}
+        artists={artists}
+        musicCollections={musicCollections}
+        onClose={() => setAccompanyOpen(false)}
+      />
+    ) : null}
   </div>;
+}
+
+function AccompanyModal({
+  audio,
+  albums,
+  artists,
+  musicCollections,
+  onClose,
+}: {
+  audio: Engine | undefined;
+  albums: Album[];
+  artists: Artist[];
+  musicCollections: Album[];
+  onClose(): void;
+}) {
+  const [tab, setTab] = useState<'book' | 'music'>(() => (albums.length ? 'book' : 'music'));
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const filteredArtists = q ? artists.filter(a => a.title.toLowerCase().includes(q)) : artists;
+  const filteredAlbums = q ? albums.filter(a => a.title.toLowerCase().includes(q)) : albums;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md" onClick={onClose}>
+      <div
+        className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-2xl border border-[#30363d] bg-[#161b22]/95 shadow-2xl overflow-hidden text-white"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 bg-white/5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-primary text-base shrink-0">🎧</span>
+            <h3 className="font-semibold text-base text-[#e6edf3] shrink-0">选择伴听音频</h3>
+            {audio?.playing ? (
+              <span className="text-xs text-primary bg-primary/20 px-2 py-0.5 rounded-full font-medium truncate max-w-[200px]">
+                正在伴听: {audio.albumTitle || audio.track?.title}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="p-1 rounded-lg text-[#8b949e] hover:text-white hover:bg-white/10 transition shrink-0"
+            onClick={onClose}
+            aria-label="关闭"
+          >
+            <span className="w-5 h-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5"><IconClose /></span>
+          </button>
+        </div>
+
+        {/* Level 1: Category Tabs + Search */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-b border-white/10 bg-black/20">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition flex items-center gap-1.5 ${tab === 'book' ? 'bg-primary text-[#0d1117] shadow-sm font-semibold' : 'text-[#c9d1d9] hover:bg-white/10'}`}
+              onClick={() => { setTab('book'); setQuery(''); }}
+            >
+              <span>📻 有声书 / 广播剧</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${tab === 'book' ? 'bg-black/25 text-white' : 'bg-white/10 text-muted'}`}>{albums.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition flex items-center gap-1.5 ${tab === 'music' ? 'bg-primary text-[#0d1117] shadow-sm font-semibold' : 'text-[#c9d1d9] hover:bg-white/10'}`}
+              onClick={() => { setTab('music'); setQuery(''); }}
+            >
+              <span>🎵 音乐库</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${tab === 'music' ? 'bg-black/25 text-white' : 'bg-white/10 text-muted'}`}>{artists.length}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              placeholder={tab === 'book' ? '搜索有声书…' : '搜索歌手…'}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              className="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-[#e6edf3] placeholder:text-muted focus:outline-none focus:border-primary w-28 sm:w-40"
+            />
+            {audio?.track ? (
+              <button
+                type="button"
+                className="text-xs text-[#ff7b72] hover:underline px-1.5 py-1 shrink-0"
+                onClick={() => {
+                  if (audio.playing) audio.toggle();
+                  onClose();
+                }}
+              >
+                关闭伴听
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Level 2: Content Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {tab === 'book' ? (
+            filteredAlbums.length ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {filteredAlbums.map(a => {
+                  const active = audio?.albumId === a.id;
+                  return (
+                    <div
+                      key={a.id}
+                      className={`flex items-center gap-3 p-3 rounded-xl border transition cursor-pointer select-none ${active ? 'border-primary bg-primary/15' : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/10'}`}
+                      onClick={() => {
+                        audio?.continueAlbum(a.id, a.title);
+                        onClose();
+                      }}
+                    >
+                      <div className="h-12 w-12 rounded-lg bg-black/40 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden text-xl">
+                        {a.cover_path ? (
+                          <img src={`/api/media/audio/cover?path=${encodeURIComponent(a.cover_path)}`} alt="" className="h-full w-full object-cover" />
+                        ) : (
+                          '📻'
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className={`text-sm font-semibold truncate ${active ? 'text-primary' : 'text-[#e6edf3]'}`}>{a.title}</p>
+                        <p className="text-xs text-[#8b949e] mt-0.5 truncate">
+                          {a.track_count ? `${a.track_count} 集` : '专辑'} {a.library_name ? `· ${a.library_name}` : ''}
+                        </p>
+                      </div>
+                      {active && audio?.playing ? (
+                        <span className="text-xs text-primary font-medium shrink-0 animate-pulse">▶ 伴听中</span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-center py-10 text-muted text-sm">
+                {query ? '没有找到匹配的有声书' : '暂无有声书，可在资源库 standard/ 目录放入有声书'}
+              </div>
+            )
+          ) : (
+            <div className="space-y-4">
+              {!q ? (
+                <div>
+                  <p className="text-xs text-muted mb-2 font-medium">快捷播放合集</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      className={`p-2.5 rounded-xl border text-left transition ${audio?.albumId === '@music/all' ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 hover:bg-white/10 text-[#e6edf3]'}`}
+                      onClick={() => {
+                        audio?.open('@music/all', '全部音乐（随机）', 0, true);
+                        onClose();
+                      }}
+                    >
+                      <p className="text-xs font-semibold">🔀 全部音乐</p>
+                      <p className="text-[10px] text-muted mt-0.5">随机打乱播放</p>
+                    </button>
+                    {musicCollections.map(c => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`p-2.5 rounded-xl border text-left transition ${audio?.albumId === c.id ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 hover:bg-white/10 text-[#e6edf3]'}`}
+                        onClick={() => {
+                          audio?.open(c.id, c.title, 0, true);
+                          onClose();
+                        }}
+                      >
+                        <p className="text-xs font-semibold">♥ {c.title}</p>
+                        <p className="text-[10px] text-muted mt-0.5">已收藏曲目</p>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`p-2.5 rounded-xl border text-left transition ${audio?.albumId === '@music/other' ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 hover:bg-white/10 text-[#e6edf3]'}`}
+                      onClick={() => {
+                        audio?.open('@music/other', '其他歌手', 0, true);
+                        onClose();
+                      }}
+                    >
+                      <p className="text-xs font-semibold">🎶 其他歌手</p>
+                      <p className="text-[10px] text-muted mt-0.5">未分类曲目</p>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <p className="text-xs text-muted mb-2 font-medium">
+                  {q ? `搜索结果 (${filteredArtists.length})` : `歌手目录 (${artists.length})`}
+                </p>
+                {filteredArtists.length ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {filteredArtists.map(a => {
+                      const active = audio?.albumId === a.id;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className={`flex items-center gap-2 p-2 rounded-xl border text-left transition ${active ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 hover:bg-white/10 text-[#e6edf3]'}`}
+                          onClick={() => {
+                            audio?.open(a.id, a.title, 0, true);
+                            onClose();
+                          }}
+                        >
+                          <span className="text-sm shrink-0">🎤</span>
+                          <span className="text-xs truncate font-medium flex-1">{a.title}</span>
+                          {a.main_artist ? <span className="text-[9px] px-1 bg-white/10 text-muted rounded shrink-0">常用</span> : null}
+                          {active && audio?.playing ? <span className="text-[10px] text-primary shrink-0 animate-pulse">▶</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-center py-6 text-muted text-sm">没有匹配的歌手</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }

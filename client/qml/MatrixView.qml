@@ -21,13 +21,13 @@ FocusScope {
     property var audioArtists: []
     readonly property var accompanyOptions: {
         var list = [{value: "", label: "🎧 伴听：关"}]
+        audioAlbums.forEach(function (a) { list.push({value: a.id, label: "有声书 · " + a.title, title: a.title}) })
         if (audioArtists.length) {
             list.push({value: "@music/liked", label: "音乐 · 我的点赞", music: true})
             audioArtists.filter(function (a) { return a.main_artist }).forEach(function (a) {
                 list.push({value: a.id, label: "音乐 · " + a.title, music: true})
             })
         }
-        audioAlbums.forEach(function (a) { list.push({value: a.id, label: "有声书 · " + a.title, title: a.title}) })
         // An album already playing from the music page may not be a whole-artist queue.
         if (audioEngine && audioEngine.active && !list.some(function (a) { return a.value === audioEngine.albumId }))
             list.push({value: audioEngine.albumId, label: "当前 · " + audioEngine.albumTitle})
