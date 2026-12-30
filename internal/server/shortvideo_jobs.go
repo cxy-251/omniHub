@@ -166,11 +166,24 @@ func (w *svWorker) finish(job string, note string, err error) {
 	w.mu.Unlock()
 }
 
-// runShortVideoWorker 是工作循环；路由关闭时退出。启动后先扫描一次所有可写库。
+// runShortVideoWorker 是工作循环；路由关闭时退出。
+// 仅在首次启动（尚无任何作品记录）时自动执行全盘扫描；
+// 已有索引的库在开机时不反复扫盘，避免开机阻塞数分钟。需要同步时由用户点击「重新扫描」或暂存区导入触发。
 func (r *Router) runShortVideoWorker() {
 	w := r.svJobs
 	defer close(w.finished)
-	w.requests <- "scan"
+	needScan := false
+	stores, _, _ := r.writableStores(false)
+	for _, s := range stores {
+		count, err := s.PostCount()
+		if err == nil && count == 0 {
+			needScan = true
+			break
+		}
+	}
+	if needScan {
+		w.requests <- "scan"
+	}
 	for {
 		select {
 		case <-w.ctx.Done():

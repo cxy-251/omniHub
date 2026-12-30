@@ -249,6 +249,13 @@ func (s *Store) writePosts(posts []scannedPost, known map[string]Post) error {
 	return tx.Commit()
 }
 
+// PostCount 返回当前已索引的作品总数。
+func (s *Store) PostCount() (int, error) {
+	var count int
+	err := s.index.QueryRow("SELECT count(*) FROM posts").Scan(&count)
+	return count, err
+}
+
 // RemovePosts 删除作品记录及其缩略图；源文件不受影响。
 func (s *Store) RemovePosts(ids []string) error {
 	return s.removePosts(ids)
