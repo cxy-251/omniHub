@@ -11,6 +11,7 @@ import (
 
 	"omnihub/internal/audio"
 	"omnihub/internal/auth"
+	"omnihub/internal/catalog"
 	"omnihub/internal/ordering"
 )
 
@@ -42,7 +43,10 @@ func (r *Router) listAudioLibraries(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, "audio storage unavailable", 503)
 			return
 		}
-		dirs, total, err := r.audioCatalog.DirectoryPage(req.Context(), root, limit+1-len(albums), offset)
+		dirs, total, err := r.audioCatalog.DirectoryPageFilter(req.Context(), root, limit+1-len(albums), offset, func(dir catalog.Directory) bool {
+			p := filepath.ToSlash(dir.Path)
+			return p != "music" && !strings.HasPrefix(p, "music/")
+		})
 		if err != nil {
 			http.Error(w, "audio catalog unavailable or exceeds capacity", 503)
 			return
@@ -53,9 +57,6 @@ func (r *Router) listAudioLibraries(w http.ResponseWriter, req *http.Request) {
 		}
 		offset = 0
 		for _, dir := range dirs {
-			if p := filepath.ToSlash(dir.Path); p == "music" || strings.HasPrefix(p, "music/") {
-				continue // 音乐按歌手浏览（/api/media/audio/artists），不混在有声书专辑里
-			}
 			logical := lib.ID + ":" + filepath.ToSlash(filepath.Join("media_library/audio", dir.Path))
 			if !access.allows(logical) {
 				continue

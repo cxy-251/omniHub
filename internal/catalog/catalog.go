@@ -130,6 +130,11 @@ func (c *Catalog) Files(ctx context.Context, root string) ([]string, error) {
 
 // DirectoryPage 分页返回含匹配文件的目录，用于嵌套音频专辑等视图。
 func (c *Catalog) DirectoryPage(ctx context.Context, root string, limit, offset int) ([]Directory, int, error) {
+	return c.DirectoryPageFilter(ctx, root, limit, offset, nil)
+}
+
+// DirectoryPageFilter 在内存快照上先通过 filter 筛选目录，再进行分页。
+func (c *Catalog) DirectoryPageFilter(ctx context.Context, root string, limit, offset int, filter func(Directory) bool) ([]Directory, int, error) {
 	if limit < 1 || limit > 200 || offset < 0 {
 		return nil, 0, errors.New("invalid directory page bounds")
 	}
@@ -139,11 +144,21 @@ func (c *Catalog) DirectoryPage(ctx context.Context, root string, limit, offset 
 	if err != nil {
 		return nil, 0, err
 	}
-	total := len(snapshot.folders)
+	folders := snapshot.folders
+	if filter != nil {
+		filtered := make([]Directory, 0, len(snapshot.folders))
+		for _, dir := range snapshot.folders {
+			if filter(dir) {
+				filtered = append(filtered, dir)
+			}
+		}
+		folders = filtered
+	}
+	total := len(folders)
 	if offset >= total {
 		return []Directory{}, total, nil
 	}
-	return append([]Directory{}, snapshot.folders[offset:offset+min(limit, total-offset)]...), total, nil
+	return append([]Directory{}, folders[offset:offset+min(limit, total-offset)]...), total, nil
 }
 
 func (c *Catalog) snapshotLocked(ctx context.Context, root string) (*rootSnapshot, error) {
