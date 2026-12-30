@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -338,7 +339,13 @@ func (r *Router) runShortVideoJob(job string) {
 				if job == "import" {
 					err = s.ImportAlbum(dirs[i], p)
 				} else {
-					err = s.VerifyAndTrash(dirs[i], p, platform.Trash)
+					cleanFn := platform.Trash
+					if runtime.GOOS == "android" {
+						// 安卓 FUSE 跨目录整目录移动（os.Rename）会导致 MediaProvider 对每个小图目录执行 3.5 秒的漫长索引重绑定。
+						// 图集原图在 albums.db 中已经过 SHA-256 逐图双重校验并完整入库，因此在安卓端校验通过后直接安全移除原目录。
+						cleanFn = os.RemoveAll
+					}
+					err = s.VerifyAndTrash(dirs[i], p, cleanFn)
 				}
 				if err != nil {
 					failed++
