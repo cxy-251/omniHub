@@ -932,6 +932,45 @@ func (r *Router) handleShortVideoAdmin(w http.ResponseWriter, req *http.Request)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"started": true})
 		return
+	case "trash-bin-status":
+		var body struct {
+			LibraryID string `json:"library_id"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		root := ""
+		for _, lib := range r.libMgr.ListLibraries() {
+			if lib.ID == body.LibraryID {
+				root = lib.RootPath
+				break
+			}
+		}
+		writeJSON(w, http.StatusOK, platform.GetTrashBinStatus(root))
+		return
+	case "trash-bin-empty":
+		var body struct {
+			LibraryID string `json:"library_id"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+			return
+		}
+		root := ""
+		for _, lib := range r.libMgr.ListLibraries() {
+			if lib.ID == body.LibraryID {
+				root = lib.RootPath
+				break
+			}
+		}
+		deleted, freed, err := platform.EmptyTrashBin(root)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted, "freed_bytes": freed})
+		return
 	case "trash-unreadable":
 		var body transcodeRequest
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {

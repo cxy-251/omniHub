@@ -120,3 +120,100 @@ func trashAndroid(path string) error {
 	}
 	return nil
 }
+
+// TrashBinStatus 报告回收站占用的文件数与总字节数。
+type TrashBinStatus struct {
+	Files int      `json:"files"`
+	Bytes int64    `json:"bytes"`
+	Dirs  []string `json:"dirs"`
+}
+
+// FindTrashDirs 返回属于该资源库或系统的回收站目录列表。
+func FindTrashDirs(libraryRoot string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			if st, err := os.Stat(clean); err == nil && st.IsDir() {
+				seen[clean] = true
+				out = append(out, clean)
+			}
+		}
+	}
+	if libraryRoot != "" {
+		matches, _ := filepath.Glob(filepath.Join(libraryRoot, ".Trash*"))
+		for _, m := range matches {
+			add(m)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		data := os.Getenv("XDG_DATA_HOME")
+		if !filepath.IsAbs(data) {
+			if home, err := os.UserHomeDir(); err == nil {
+				data = filepath.Join(home, ".local", "share")
+			}
+		}
+		if data != "" {
+			add(filepath.Join(data, "Trash"))
+		}
+	}
+	return out
+}
+
+// GetTrashBinStatus 统计回收站内的文件数与总占用字节数。
+func GetTrashBinStatus(libraryRoot string) TrashBinStatus {
+	dirs := FindTrashDirs(libraryRoot)
+	status := TrashBinStatus{Dirs: dirs}
+	for _, td := range dirs {
+		filesDir := filepath.Join(td, "files")
+		scanDir := filesDir
+		if st, err := os.Stat(filesDir); err != nil || !st.IsDir() {
+			scanDir = td
+		}
+		_ = filepath.Walk(scanDir, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info != nil && info.Mode().IsRegular() {
+				status.Files++
+				status.Bytes += info.Size()
+			}
+			return nil
+		})
+	}
+	return status
+}
+
+// EmptyTrashBin 彻底清空回收站内的文件与元数据以真正释放物理闪存/磁盘空间。
+func EmptyTrashBin(libraryRoot string) (deleted int, freedBytes int64, err error) {
+	dirs := FindTrashDirs(libraryRoot)
+	for _, td := range dirs {
+		filesDir := filepath.Join(td, "files")
+		infoDir := filepath.Join(td, "info")
+		if st, e := os.Stat(filesDir); e == nil && st.IsDir() {
+			entries, _ := os.ReadDir(filesDir)
+			for _, entry := range entries {
+				p := filepath.Join(filesDir, entry.Name())
+				if st, e := os.Lstat(p); e == nil {
+					freedBytes += st.Size()
+					deleted++
+				}
+				_ = os.RemoveAll(p)
+			}
+			if entriesInfo, e := os.ReadDir(infoDir); e == nil {
+				for _, entry := range entriesInfo {
+					_ = os.Remove(filepath.Join(infoDir, entry.Name()))
+				}
+			}
+		} else {
+			entries, _ := os.ReadDir(td)
+			for _, entry := range entries {
+				p := filepath.Join(td, entry.Name())
+				if st, e := os.Lstat(p); e == nil {
+					freedBytes += st.Size()
+					deleted++
+				}
+				_ = os.RemoveAll(p)
+			}
+		}
+	}
+	return deleted, freedBytes, nil
+}

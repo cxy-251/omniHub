@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, post } from './api';
 import { useVisiblePolling } from './useVisiblePolling';
 import DirectoryPicker from './DirectoryPicker';
-import { button, primaryButton } from './ui';
+import { button, notify, primaryButton } from './ui';
 import PhoneThumbnails, { type PhoneReview } from './PhoneThumbnails';
 
 type Stats = { videos: number; videos_probed: number; albums: number; thumbnails: number; thumbnail_failures: number; albums_imported: number; albums_on_disk: number; albums_cleanable: number };
@@ -28,9 +28,11 @@ export default function ShortVideoAdmin() {
   const [review, setReview] = useState<Review>();
   const [unreadableReview, setUnreadableReview] = useState<Review>();
   const [overlongReview, setOverlongReview] = useState<Review>();
+  const [emptyTrashReview, setEmptyTrashReview] = useState<Review>();
   const [loading, setLoading] = useState('');
   const [unreadableLoading, setUnreadableLoading] = useState(false);
   const [overlongLoading, setOverlongLoading] = useState(false);
+  const [emptyTrashLoading, setEmptyTrashLoading] = useState(false);
   const [merging, setMerging] = useState(false), [mergeTarget, setMergeTarget] = useState('');
   const [actionPending, setActionPending] = useState('');
   const [transcodeLib, setTranscodeLib] = useState(''), [transcodePlatform, setTranscodePlatform] = useState(''), [transcodeCreator, setTranscodeCreator] = useState('');
@@ -53,7 +55,13 @@ export default function ShortVideoAdmin() {
   useVisiblePolling(load, busy || thumbsRunning ? 2000 : null);
 
   async function act(action: string, body: unknown = {}) {
-    try { await post(`/api/media/shortvideo/admin/${action}`, body); } catch (e) { setError((e as Error).message); }
+    try {
+      const res = await post<{ ok?: boolean; deleted?: number; freed_bytes?: number }>(`/api/media/shortvideo/admin/${action}`, body);
+      if (action === 'trash-bin-empty' && res?.deleted !== undefined) {
+        const freedText = (res.freed_bytes ?? 0) >= 1e9 ? `${((res.freed_bytes ?? 0) / 1e9).toFixed(2)} GB` : `${((res.freed_bytes ?? 0) / 1e6).toFixed(1)} MB`;
+        notify(`已彻底清空系统回收站 ${res.deleted} 个文件，成功释放 ${freedText} 空间！`);
+      }
+    } catch (e) { setError((e as Error).message); }
     void load();
   }
   async function plan(action: string, body: unknown, message: string, build: (p: Plan) => Review) {
@@ -169,7 +177,9 @@ export default function ShortVideoAdmin() {
         text: res.files > 0
           ? `扫描到 ${res.files} 个超长视频（时长 > 60 秒，共 ${gbText}）：\n${samples.map(s => `• ${s.id}（${Math.floor(s.duration / 60)}分${Math.round(s.duration % 60)}秒 · ${(s.size / 1e6).toFixed(1)} MB）`).join('\n')}${res.files > samples.length ? `\n…等共 ${res.files} 个` : ''}`
           : '没有发现时长超过 1 分钟的短视频。',
-        warn: res.files > 0 ? '确认后将全部移入系统回收站（可释放磁盘空间），downloaded.txt 保持完好，以后插件不会重复下载。' : '',
+        warn: res.files > 0
+          ? '【存放说明】点击「移进系统回收站」后：\n• 电脑端（Deck）：文件安全移入操作系统的系统废纸篓（~/.local/share/Trash）；\n• 手机端（Android）：文件安全移入手机资源库根目录的安全隔离区（.Trash-xxx/）；\n文件移入后立刻离开短视频库（downloaded.txt 完整保留），不再在网页列表中出现。\n注意：物理闪存空间只有在清空回收站后才会真正释放！'
+          : '',
         start: res.files > 0 ? '移进系统回收站' : '',
         action: 'trash-overlong',
         body: { library_id: chosenLib, platform: transcodePlatform, creator: transcodeCreator },
@@ -178,6 +188,30 @@ export default function ShortVideoAdmin() {
       setOverlongReview({ text: (e as Error).message, warn: '', start: '', action: '', body: {} });
     } finally {
       setOverlongLoading(false);
+    }
+  };
+  const planEmptyTrash = async () => {
+    setEmptyTrashReview(undefined);
+    setEmptyTrashLoading(true);
+    try {
+      const st = await post<{ files: number; bytes: number; dirs: string[] }>('/api/media/shortvideo/admin/trash-bin-status', { library_id: chosenLib });
+      if (!st.files) {
+        notify('当前系统回收站为空，无需清理');
+        return;
+      }
+      const mb = `${(st.bytes / 1e6).toFixed(1)} MB`;
+      const gbText = st.bytes >= 1e9 ? `${(st.bytes / 1e9).toFixed(2)} GB` : mb;
+      setEmptyTrashReview({
+        text: `当前系统回收站（目录：${st.dirs.join('、') || '系统废纸篓'}）共存放了 ${st.files} 个已回收文件（约 ${gbText}）。\n确认彻底清空回收站并释放物理存储空间吗？`,
+        warn: '【不可撤回提示】确认后文件将从物理闪存/固态硬盘中彻底永久删除，真正释放磁盘空间。清除后无法再通过回收站恢复！作者目录下的 downloaded.txt 保持完好，插件不会重新下载。',
+        start: '彻底清空回收站',
+        action: 'trash-bin-empty',
+        body: { library_id: chosenLib },
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setEmptyTrashLoading(false);
     }
   };
   return <section className="space-y-4">
@@ -207,23 +241,25 @@ export default function ShortVideoAdmin() {
         <h3 className="font-semibold">转换短视频</h3>
         <p className="text-sm text-muted">只转换选中媒体库里的短视频，也就是抖音、快手、TikTok、小红书。MV 不是短视频，不转换。检查用数据库里的编码和分辨率：只转换短边大于 720 的 H.264 和 HEVC，编码保持原样。H.264 用 CRF 24，HEVC 用 CRF 28。转换后的视频码率不超过原片（按 92% 上限封顶），原片码率更低时不把码率抬上去。已经要转换的视频，如果超过 30 帧，转换时改到 30 帧。转换后必须比原片小，否则保留原片并记录跳过，下次不会重复转换。横竖屏不在转码时改。探测和替换后会把编码、帧率、码率写进数据库。SD 卡上的库保持不动。</p>
         <div className="flex flex-wrap gap-2">
-          <select aria-label="要转换的媒体库" className="rounded border border-line bg-background px-2 py-1" value={chosenLib} onChange={e => { setTranscodeLib(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+          <select aria-label="要转换的媒体库" className="rounded border border-line bg-background px-2 py-1" value={chosenLib} onChange={e => { setTranscodeLib(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); setEmptyTrashReview(undefined); }}>
             {transcodeTargets.map(l => <option key={l.library_id} value={l.library_id}>{l.name}</option>)}
           </select>
-          <select aria-label="平台" className="rounded border border-line bg-background px-2 py-1" value={transcodePlatform} onChange={e => { setTranscodePlatform(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+          <select aria-label="平台" className="rounded border border-line bg-background px-2 py-1" value={transcodePlatform} onChange={e => { setTranscodePlatform(e.target.value); setTranscodeCreator(''); setOverlongReview(undefined); setUnreadableReview(undefined); setEmptyTrashReview(undefined); }}>
             <option value="">全部平台</option>
             {platforms.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
-          <select aria-label="博主" className="rounded border border-line bg-background px-2 py-1" value={transcodeCreator} onChange={e => { setTranscodeCreator(e.target.value); setOverlongReview(undefined); setUnreadableReview(undefined); }}>
+          <select aria-label="博主" className="rounded border border-line bg-background px-2 py-1" value={transcodeCreator} onChange={e => { setTranscodeCreator(e.target.value); setOverlongReview(undefined); setUnreadableReview(undefined); setEmptyTrashReview(undefined); }}>
             <option value="">全部博主</option>
             {shownCreators.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <button className={button} disabled={busy || !!actionPending || !!loading || !chosenLib} onClick={() => void checkTranscode()}>{actionPending && actionPending.includes('检查') ? actionPending : '检查要转换的视频'}</button>
           <button className={button} disabled={busy || !!actionPending || !!loading || unreadableLoading || !chosenLib} onClick={() => void planUnreadable()}>回收无法读取的视频</button>
           <button className={button} disabled={busy || !!actionPending || !!loading || overlongLoading || !chosenLib} onClick={() => void planOverlong()}>{overlongLoading ? '正在核对…' : '扫描超长视频 (> 1分钟)'}</button>
+          <button className={button} disabled={busy || !!actionPending || !!loading || emptyTrashLoading || !chosenLib} onClick={() => void planEmptyTrash()}>{emptyTrashLoading ? '正在检查回收站…' : '清空系统回收站'}</button>
         </div>
         {unreadableLoading ? <p role="status" className="text-sm">正在核对无法读取的视频…</p> : null}
         {overlongLoading ? <p role="status" className="text-sm">正在核对时长超过 1 分钟的短视频…</p> : null}
+        {emptyTrashLoading ? <p role="status" className="text-sm">正在读取系统回收站占用…</p> : null}
         {unreadableReview ? <div className="space-y-2 rounded-md border border-primary p-3 text-sm">
           <p className="whitespace-pre-line break-all">{unreadableReview.text}</p>
           {unreadableReview.warn ? <p className="whitespace-pre-line break-all text-[#d29922]">{unreadableReview.warn}</p> : null}
@@ -238,6 +274,14 @@ export default function ShortVideoAdmin() {
           <div className="flex flex-wrap gap-2">
             {overlongReview.start ? <button className={primaryButton} disabled={busy} onClick={() => { void act(overlongReview.action, overlongReview.body); setOverlongReview(undefined); }}>{overlongReview.start}</button> : null}
             <button className={button} onClick={() => setOverlongReview(undefined)}>{overlongReview.start ? '取消' : '知道了'}</button>
+          </div>
+        </div> : null}
+        {emptyTrashReview ? <div className="space-y-2 rounded-md border border-[#ff7b72] bg-panel p-3 text-sm">
+          <p className="whitespace-pre-line break-all">{emptyTrashReview.text}</p>
+          {emptyTrashReview.warn ? <p className="whitespace-pre-line break-all text-[#ff7b72] font-semibold">{emptyTrashReview.warn}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {emptyTrashReview.start ? <button className="rounded bg-danger px-3 py-1 text-sm text-white font-medium" disabled={busy} onClick={() => { void act(emptyTrashReview.action, emptyTrashReview.body); setEmptyTrashReview(undefined); }}>{emptyTrashReview.start}</button> : null}
+            <button className={button} onClick={() => setEmptyTrashReview(undefined)}>取消</button>
           </div>
         </div> : null}
         {libraries.some(l => l.fixed) ? <p className="text-sm text-muted">保持不动：{libraries.filter(l => l.fixed).map(l => l.name).join('、')}</p> : null}
